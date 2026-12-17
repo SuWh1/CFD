@@ -1,7 +1,12 @@
+from dataclasses import asdict
+
 import numpy as np
 import pytest
 
+from carviz.export import Part
 from carviz.gltf import read_glb
+from carviz.mesh import Mesh, merge
+from carviz.primitives import extrude_polygon, sector_solid
 from cars import catalog
 
 CARS = list(catalog.CARS)
@@ -91,3 +96,52 @@ def test_should_estimate_rear_wing_downforce_near_published_figures():
 @pytest.mark.parametrize("car", CARS)
 def test_should_use_the_same_circulation_for_the_flow_and_the_readout(car):
     assert catalog.wing_circulation(car, "high") * catalog.wing_spec(car).span == pytest.approx(catalog.lift_area(car, "high"))
+
+
+def block(x, y, r=0.35, width=0.3, material="tire"):
+    square = np.array([[x - r, y - width / 2], [x + r, y - width / 2], [x + r, y + width / 2], [x - r, y + width / 2]])
+    return Part(f"wheel_{x}_{y}", extrude_polygon(square, 0.0, 2 * r), material)
+
+
+FOUR = [(1.0, -0.8), (1.0, 0.8), (3.5, -0.8), (3.5, 0.8)]
+
+
+def test_should_find_four_wheels_from_separate_tyre_parts():
+    body = Part("body", extrude_polygon(np.array([[0.0, -0.9], [4.5, -0.9], [4.5, 0.9], [0.0, 0.9]]), 0.2, 1.2), "paint")
+    found = catalog.find_wheels([body] + [block(x, y) for x, y in FOUR])
+    assert np.array([(w.x, w.y0, w.y1) for w in found]) == pytest.approx(np.array([(x, y - 0.15, y + 0.15) for x, y in FOUR]))
+    assert all(w.z == pytest.approx(0.35) and w.radius == pytest.approx(0.35) for w in found)
+
+
+def test_should_split_one_mesh_holding_all_four_wheels():
+    merged = Part("all_wheels", merge(*(block(x, y, material="rim").mesh for x, y in FOUR)), "rim")
+    found = catalog.find_wheels([merged])
+    assert np.array([(w.x, w.y0) for w in found]) == pytest.approx(np.array([(x, y - 0.15) for x, y in FOUR]))
+
+
+def ring(x, y, r0, r1, width=0.3):
+    shape = sector_solid(r0, r1, y - width / 2, y + width / 2, 0.0, 2 * np.pi, n=36)
+    return Mesh(shape.verts + np.array([x, 0.0, 0.35]), shape.faces)
+
+
+def test_should_start_the_tyre_where_the_rim_ends_when_one_mesh_holds_both():
+    wheels = [Part(f"wheel_{x}_{y}", merge(ring(x, y, 0.03, 0.22), ring(x, y, 0.24, 0.35)), "rim") for x, y in FOUR]
+    assert [w.tyre for w in catalog.find_wheels(wheels)] == pytest.approx([0.22] * 4, abs=0.01)
+
+
+def test_should_start_the_tyre_at_the_rim_edge_when_tyres_are_their_own_parts():
+    parts = [Part(f"{m}_{x}_{y}", ring(x, y, r0, r1), m) for x, y in FOUR for m, r0, r1 in (("rim", 0.03, 0.25), ("tire", 0.25, 0.35))]
+    assert [w.tyre for w in catalog.find_wheels(parts)] == pytest.approx([0.25] * 4, abs=0.01)
+
+
+def test_should_find_no_wheels_without_tyre_or_rim_parts():
+    assert catalog.find_wheels([block(1.0, 0.8, material="paint")]) == []
+
+
+@pytest.mark.parametrize("car", CARS)
+def test_should_find_four_wheels_standing_on_the_ground_on_every_car(car):
+    found = catalog.wheels(car)
+    assert len(found) == 4
+    assert all(0.3 < w.radius < 0.45 and w.z - w.radius < 0.03 for w in found)
+    assert found[0].x == pytest.approx(found[1].x) and found[2].x - found[0].x > 2.2
+    assert catalog.app_payload(car)["wheels"] == [asdict(w) for w in found]

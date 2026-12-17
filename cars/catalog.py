@@ -4,7 +4,7 @@ Car frame: nose at x = 0, tail toward +x, ground at z = 0, centred on y = 0, in 
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from functools import cache
 from pathlib import Path
 
@@ -146,6 +146,68 @@ def parts(car: str, wing: str = "gt3rs") -> list[Part]:
     return out
 
 
+@dataclass(frozen=True)
+class Wheel:
+    """A wheel as a cylinder across the car: axle at (x, z), tread from y0 to y1, metres."""
+
+    x: float
+    z: float
+    radius: float
+    y0: float
+    y1: float
+    tyre: float
+
+
+SPINNING = ("tire", "rim")
+
+
+def find_wheels(parts) -> list[Wheel]:
+    """Wheels from the tyre and rim parts, split by axle and side, so one mesh may hold all four."""
+    found = [p.mesh.verts for p in parts if p.material in SPINNING]
+    if not found:
+        return []
+    v = np.concatenate(found)
+    split = (v[:, 0].min() + v[:, 0].max()) / 2
+    out = []
+    for front in (True, False):
+        for left in (True, False):
+            g = v[((v[:, 0] < split) == front) & ((v[:, 1] < 0) == left)]
+            if len(g):
+                lo, hi = g.min(0), g.max(0)
+                x, z, r = (lo[0] + hi[0]) / 2, (lo[2] + hi[2]) / 2, (hi[2] - lo[2]) / 2
+                out.append(Wheel(float(x), float(z), float(r), float(lo[1]), float(hi[1]), rim_reach(parts, x, z, r, lo[1], hi[1])))
+    return out
+
+
+def rim_reach(parts, x: float, z: float, radius: float, y0: float, y1: float) -> float:
+    """Outer edge of the rim pieces that join the hub; some models keep the tyre in the rim's mesh, beyond this edge."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+
+    reach, own_tyres = 0.0, any(p.material == "tire" for p in parts)
+    for p in parts:
+        if p.material != "rim":
+            continue
+        v, f = p.mesh.verts, p.mesh.faces
+        pairs = np.concatenate([f[:, [i, (i + 1) % f.shape[1]]] for i in range(f.shape[1])])
+        pairs = pairs[(pairs >= 0).all(1)]
+        _, label = connected_components(coo_matrix((np.ones(len(pairs)), pairs.T), shape=(len(v), len(v))), directed=False)
+        r = np.hypot(v[:, 0] - x, v[:, 2] - z)
+        inside = (v[:, 1] >= y0 - 0.02) & (v[:, 1] <= y1 + 0.02) & (r <= 1.05 * radius)
+        lo, hi = np.full(label.max() + 1, np.inf), np.zeros(label.max() + 1)
+        np.minimum.at(lo, label[inside], r[inside])
+        np.maximum.at(hi, label[inside], r[inside])
+        hub = np.isfinite(lo) if own_tyres else lo < 0.5 * radius
+        if hub.any():
+            reach = max(reach, float(hi[hub].max()))
+    return reach or float(radius)
+
+
+@cache
+def wheels(car: str) -> tuple[Wheel, ...]:
+    return tuple(find_wheels(parts(car)))
+
+
 def dims(car: str) -> tuple[float, float, float]:
     _, prims = _placed(car)
     v = np.concatenate([p.verts for p in prims])
@@ -172,4 +234,5 @@ def app_payload(car: str) -> dict:
         "studio": [[p.mesh, p.index, spec.classify(p.path, p.material)] for p in prims],
         "wing": {"pivot": wing_pivot(car), "triangles": [w for w in wing if w[2]]},
         "lift": {name: lift_area(car, name) for name in VARIANTS},
+        "wheels": [asdict(w) for w in wheels(car)],
     }
