@@ -5,7 +5,7 @@ from app.server import cached_flow
 from carviz.export import Part
 from carviz.primitives import extrude_polygon
 from cfd.case import LBM_U, make_case
-from cfd.run import pending, run_all, save_result, solve_case
+from cfd.run import finished, pending, retrace_case, run_all, save_result, solve_case
 
 DIMS = (1.0, 0.5, 0.4)
 BOX = [Part("body", extrude_polygon(np.array([[0.0, -0.25], [1.0, -0.25], [1.0, 0.25], [0.0, 0.25]]), 0.08, 0.4), "paint")]
@@ -48,6 +48,18 @@ def test_should_list_only_the_car_and_wing_pairs_without_a_cfd_result(tmp_path):
     assert pending(tmp_path, ["a", "b"], ["low", "high"]) == [("a", "high"), ("b", "low"), ("b", "high")]
 
 
+def test_should_list_only_the_runs_with_both_a_saved_flow_and_a_result_to_redraw(tmp_path):
+    cases, assets = tmp_path / "cases", tmp_path / "assets"
+    for car, wing in [("a", "low"), ("a", "high"), ("b", "low")]:
+        (cases / car / wing).mkdir(parents=True)
+        (cases / car / wing / "u_mean.bin").write_bytes(b"flow")
+    (assets / "a").mkdir(parents=True)
+    (assets / "a" / "cfd_low.npz").write_bytes(b"done")
+    (assets / "b").mkdir()
+    (assets / "b" / "cfd_high.npz").write_bytes(b"result without its flow")
+    assert finished(cases, assets, ["a", "b"], ["low", "high"]) == [("a", "low")]
+
+
 def test_should_keep_solving_the_rest_when_one_case_blows_up():
     solved = []
 
@@ -61,3 +73,11 @@ def test_should_keep_solving_the_rest_when_one_case_blows_up():
     failed = run_all([("a", "low"), ("a", "high"), ("b", "low"), ("c", "low")], solve)
     assert solved == [("a", "low"), ("c", "low")]
     assert failed == [("a", "high", "the flow blew up by step 460"), ("b", "low", "u_mean.bin does not match the grid")]
+
+
+def test_should_redraw_the_lines_of_a_finished_run_without_running_the_solver_again(tmp_path):
+    case = make_case("box", "gt3rs", DIMS, cells=200_000)
+    first = solve_case(tmp_path, case, BOX, DIMS, run=even_air(case))
+    again = retrace_case(tmp_path, case, DIMS[0])
+    assert np.array_equal(again["points"], first["points"]) and np.array_equal(again["counts"], first["counts"])
+    assert again["drag_n"] == pytest.approx(40.0) and again["downforce_n"] == pytest.approx(25.0)

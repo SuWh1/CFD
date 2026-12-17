@@ -39,3 +39,15 @@ def test_should_never_trace_a_line_through_the_slit_under_a_tyre():
         p = line.points
         under = (p[:, 0] > 0.0) & (p[:, 0] < 0.45) & (p[:, 1] > -0.5) & (p[:, 1] < 0.5) & (p[:, 2] < 0.05)
         assert not under.any() and (p[:, 2] >= 0).all()
+
+
+def test_should_end_a_line_where_the_air_nearly_stops_instead_of_letting_it_wander_down():
+    grid = Grid(origin=(-1.5, -1.7, 0.0), h=0.05, shape=(91, 69, 45))
+    x = grid.origin[0] + grid.h * np.arange(grid.shape[0])
+    field = np.zeros(grid.shape + (3,), np.float32)
+    field[..., 0] = np.where(x > 1.0, 0.05, 1.0)[:, None, None]
+    field[..., 2] = np.where(x > 1.0, -0.05, 0.0)[:, None, None]
+    solid = np.zeros(grid.shape, bool)
+    solid[30:40, 24:45, 1:12] = True
+    lines = app_lines(field, grid, solid, length=1.0, n_y=24, n_z=16, max_len=4.0)
+    assert lines and max(line.points[:, 0].max() for line in lines) < 1.1

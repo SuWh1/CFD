@@ -2,6 +2,7 @@
 
 .venv/bin/python -m cfd.run porsche-992-gt3rs gt3rs
 .venv/bin/python -m cfd.run all    # every car and wing without a result yet, one at a time
+.venv/bin/python -m cfd.run lines  # redraw the lines of every finished run from its saved flow
 """
 
 import os
@@ -14,7 +15,7 @@ import numpy as np
 from carviz.wings import VARIANTS
 from cars import catalog
 from cfd import solver
-from cfd.case import Case, make_case, read_field, read_forces, write_case
+from cfd.case import Case, make_case, read_field, read_forces, read_solid, write_case
 from cfd.solid import lattice_solid
 from cfd.streams import app_lines, crop, crop_grid
 
@@ -24,16 +25,24 @@ ASSETS = ROOT / "build" / "app"
 
 
 def solve_case(folder: Path, case: Case, parts, dims: tuple[float, float, float], run=solver.run_solver) -> dict:
-    from flow_build import packed
-
     folder.mkdir(parents=True, exist_ok=True)
     solid = lattice_solid(case, parts, dims)
     write_case(folder, case, solid)
     seconds = run(folder)
-    lines = app_lines(read_field(folder, case), crop_grid(case), crop(solid, case), dims[0])
+    return {**trace_case(folder, case, solid, dims[0]), "seconds": seconds}
+
+
+def trace_case(folder: Path, case: Case, solid: np.ndarray, length: float) -> dict:
+    from flow_build import packed
+
+    lines = app_lines(read_field(folder, case), crop_grid(case), crop(solid, case), length)
     points, speed, counts = packed(lines)
     return {"points": points, "speed": speed, "counts": counts, **read_forces(folder, case),
-            "seconds": seconds, "cells": int(np.prod(case.shape)), "h": case.h}
+            "cells": int(np.prod(case.shape)), "h": case.h}
+
+
+def retrace_case(folder: Path, case: Case, length: float) -> dict:
+    return trace_case(folder, case, read_solid(folder, case), length)
 
 
 def save_result(path: Path, result: dict) -> None:
@@ -71,9 +80,23 @@ def solve_one(car: str, wing: str) -> None:
           f"{len(result['counts'])} lines", flush=True)
 
 
+def finished(cases: Path, assets: Path, cars, wings) -> list[tuple[str, str]]:
+    return [(car, wing) for car in cars for wing in wings
+            if (cases / car / wing / "u_mean.bin").exists() and (assets / car / f"cfd_{wing}.npz").exists()]
+
+
+def retrace_one(car: str, wing: str) -> None:
+    path, dims = ASSETS / car / f"cfd_{wing}.npz", catalog.dims(car)
+    with np.load(path) as old:
+        seconds = float(old["seconds"])
+    save_result(path, {**retrace_case(CASES / car / wing, make_case(car, wing, dims), dims[0]), "seconds": seconds})
+    print(f"{car} {wing}: lines redrawn", flush=True)
+
+
 def main(args: list[str]) -> None:
-    if args == ["all"]:
-        failed = run_all(pending(ASSETS, catalog.CARS, VARIANTS), solve_one)
+    if args in (["all"], ["lines"]):
+        failed = (run_all(pending(ASSETS, catalog.CARS, VARIANTS), solve_one) if args == ["all"]
+                  else run_all(finished(CASES, ASSETS, catalog.CARS, VARIANTS), retrace_one))
         if failed:
             raise SystemExit(f"{len(failed)} case(s) failed: " + "; ".join(f"{c} {w}" for c, w, _ in failed))
     elif len(args) == 2:

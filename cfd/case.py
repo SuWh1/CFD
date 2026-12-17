@@ -79,6 +79,11 @@ def write_case(folder: Path, case: Case, solid: np.ndarray) -> None:
     (folder / "case.txt").write_text("".join(f"{k} {v!r}\n" for k, v in values.items()))
 
 
+def read_solid(folder: Path, case: Case) -> np.ndarray:
+    nx, ny, nz = case.shape
+    return np.fromfile(Path(folder) / "solid.bin", np.uint8).reshape(nz, ny, nx).transpose(2, 1, 0) > 0
+
+
 def read_field(folder: Path, case: Case) -> np.ndarray:
     """The time-averaged velocity in the crop, as (x, y, z, 3) in units of the inlet speed."""
     cx, cy, cz = (b - a for a, b in case.crop)

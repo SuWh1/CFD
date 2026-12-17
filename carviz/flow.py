@@ -233,7 +233,7 @@ def curl_noise(rng: np.random.Generator, modes: int, scale: float) -> Callable[[
 
 
 def streamlines(seeds, velocity, grid: Grid, sdf: np.ndarray, step: float, max_len: float,
-                wall: float | None = None) -> list[Line]:
+                wall: float | None = None, min_speed: float = 0.01) -> list[Line]:
     """Arc-length RK4 through the velocity callback, pushed out of walls along the distance gradient."""
     wall = 0.6 * grid.h if wall is None else wall
     grad = np.stack(np.gradient(sdf, grid.h), axis=-1)
@@ -261,7 +261,7 @@ def streamlines(seeds, velocity, grid: Grid, sdf: np.ndarray, step: float, max_l
         q = q + n * push[:, None]
         p[alive] = q
         speed = np.linalg.norm(velocity(q), axis=1)
-        out = (q[:, 0] > upper[0]) | (np.abs(q[:, 1]) > upper[1]) | (q[:, 2] > upper[2]) | (q[:, 2] < 0) | (speed < 0.01)
+        out = (q[:, 0] > upper[0]) | (np.abs(q[:, 1]) > upper[1]) | (q[:, 2] > upper[2]) | (q[:, 2] < 0) | (speed < min_speed)
         idx = np.flatnonzero(alive)
         alive[idx[out]] = False
         trail.append(p.copy())

@@ -5,6 +5,8 @@ import numpy as np
 from carviz.flow import Grid, Line, sample, signed_distance, streamlines
 from cfd.case import Case
 
+STOP_SPEED = 0.25  # of the inlet speed: the averaged flow in dead air has no real direction, lines there drift down tyres and wakes
+
 
 def crop_grid(case: Case) -> Grid:
     lo = [a for a, _ in case.crop]
@@ -27,5 +29,5 @@ def app_lines(field: np.ndarray, grid: Grid, solid: np.ndarray, length: float,
     walls = solid.copy()
     walls[:, :, 0] |= grid.origin[2] <= 0.0
     traced = streamlines(seeds(n_y, n_z), lambda p: sample(field, grid, p, mirror_y=False), grid,
-                         signed_distance(walls, grid), step=0.02, max_len=max_len)
+                         signed_distance(walls, grid), step=0.02, max_len=max_len, min_speed=STOP_SPEED)
     return body_lines(traced, signed_distance(solid, grid), length, grid)
