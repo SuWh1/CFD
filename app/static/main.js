@@ -2,9 +2,9 @@ import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity } from
 import { forceReadout, parseFlow, parseRange, velocityColour } from './flowdata.js';
 import { readPrefs, savePrefs } from './prefs.js';
 import { blendShapes, flowShape, sampleBlend } from './shape.js';
-import { SHUTTER, travel } from './wheels.js';
+import { SHUTTER, spinWheels, travel } from './wheels.js';
 import {
-  applyLook, createStage, disposeCar, fitShadow, goTo, loadCar, okJson, poseWing, prepareCar, rollRoad, spinWheels, viewsFor,
+  applyLook, createStage, disposeCar, fitShadow, goTo, loadCar, okJson, poseWing, prepareCar, rollRoad, viewsFor,
 } from './stage.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -400,7 +400,7 @@ async function main() {
     if (state.morph) stepMorph(meta, now);
     if (state.lines) hideSide(state.lines, side);
     state.arrows?.update(simTime, side, state.live, airMs * SHUTTER);
-    if (state.car) spinWheels(state.car, dt, REDUCED_MOTION ? 0 : state.speedKmh / 3.6);
+    if (state.car) spinWheels(state.car, REDUCED_MOTION ? 0 : state.speedKmh / 3.6);
     rollRoad(stage, distance);
     stage.renderer.render(stage.scene, stage.camera);
   });

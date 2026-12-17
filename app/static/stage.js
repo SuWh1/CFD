@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FOV, fitFov, glide, viewOffset } from './framing.js';
-import { FULL_TURN, MAX_SMEAR, SHUTTER, SPINNING, beyondRim, blurAngles, rimTurn, roadShift, wheelOf } from './wheels.js';
+import { BLUR, GHOSTS, SPINNING, beyondRim, roadShift, wheelOf } from './wheels.js';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
@@ -15,16 +15,9 @@ const ROAD_WIDTH = 16;
 const ROAD_LENGTH = 72;
 const LANE = 3.6;
 const DASH = 3;
-const GHOSTS = 12;
 const GHOST_ALPHA = 0.25;
-const TYRE_SHUTTER = 0.25; // a long exposure: lettering smeared over one real 1/60 s frame still crawled round the tyre
-const BLUR = {
-  rim: { maxSmear: MAX_SMEAR, shutter: SHUTTER, solid: false },
-  disc: { maxSmear: MAX_SMEAR, shutter: SHUTTER, solid: false },
-  tire: { maxSmear: FULL_TURN, shutter: TYRE_SHUTTER, solid: true },
-};
-const DEPTH_ORDER = -0.6; // after the road and its shadow, before the flow lines, so lines in front of a blurred wheel still show
 const GHOST_ORDER = -0.5;
+const GHOST_LAYER = 0.01;
 
 export function viewsFor(length) {
   const cx = length / 2;
@@ -317,20 +310,10 @@ function splitWheels(mesh, wheels, pivots) {
   return parts;
 }
 
-function addBlur(holder, wheel, depthOnly) {
-  const blurs = Object.entries(BLUR).flatMap(([studio, { maxSmear, shutter, solid }]) => {
+function addBlur(holder, wheel) {
+  const blurs = Object.entries(BLUR).flatMap(([studio, { solid }], layer) => {
     const parts = wheel.pivot.children.filter((p) => p.userData.studio === studio);
     if (!parts.length) return [];
-    const depth = solid ? [] : parts.map((part) => {
-      const mask = new THREE.Mesh(part.geometry, depthOnly);
-      mask.position.copy(part.position);
-      mask.quaternion.copy(part.quaternion);
-      mask.scale.copy(part.scale);
-      mask.renderOrder = DEPTH_ORDER;
-      mask.visible = false;
-      wheel.pivot.add(mask);
-      return mask;
-    });
     const ghosts = Array.from({ length: GHOSTS }, (_, k) => {
       const ghost = new THREE.Group();
       ghost.userData.solid = solid && k === 0;
@@ -341,16 +324,16 @@ function addBlur(holder, wheel, depthOnly) {
         copy.position.copy(part.position);
         copy.quaternion.copy(part.quaternion);
         copy.scale.copy(part.scale);
-        copy.renderOrder = GHOST_ORDER;
+        copy.renderOrder = GHOST_ORDER + layer * GHOST_LAYER;
         copy.userData.source = part;
         ghost.add(copy);
       });
       holder.add(ghost);
       return ghost;
     });
-    return [{ parts, depth, ghosts, maxSmear, shutter }];
+    return [{ parts, ghosts }];
   });
-  return { ...wheel, blurs, angle: 0 };
+  return { ...wheel, blurs };
 }
 
 function blurMaterials(car) {
@@ -372,24 +355,6 @@ function blurMaterials(car) {
   }))));
 }
 
-export function spinWheels(car, seconds, speed) {
-  car.wheels.forEach((w) => {
-    w.angle += rimTurn(speed, w.radius, seconds);
-    const angle = w.angle;
-    w.pivot.rotation.y = angle;
-    w.blurs.forEach((b) => {
-      const angles = blurAngles(angle, speed / w.radius, b.shutter, GHOSTS, b.maxSmear);
-      const blurred = angles.length > 0;
-      b.parts.forEach((p) => { p.visible = !blurred; });
-      b.depth.forEach((d) => { d.visible = blurred && !car.ghost; });
-      b.ghosts.forEach((ghost, k) => {
-        ghost.visible = blurred;
-        if (blurred) ghost.rotation.y = angles[k];
-      });
-    });
-  });
-}
-
 export async function loadCar(info, signal) {
   const res = await fetch(`/api/model?car=${encodeURIComponent(info.id)}`, { signal });
   if (!res.ok) throw new Error(`the ${info.name} model answered ${res.status}`);
@@ -406,7 +371,7 @@ export async function loadCar(info, signal) {
     const hub = new THREE.Group();
     hub.position.set(w.x, (w.y0 + w.y1) / 2, w.z);
     holder.add(hub);
-    return { pivot: hub, radius: w.radius };
+    return { pivot: hub };
   });
   holder.updateMatrixWorld(true);
   const studio = new Map(info.studio.map(([mesh, prim, name]) => [`${mesh}:${prim}`, name]));
@@ -428,9 +393,8 @@ export async function loadCar(info, signal) {
   meshes.filter((o) => SPINNING.has(o.userData.studio)).forEach((o) => {
     meshes.push(...splitWheels(o, info.wheels, wheels.map((w) => w.pivot)));
   });
-  const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide });
   const car = {
-    info, holder, meshes, pivot, wheels: wheels.map((w) => addBlur(holder, w, depthOnly)), ghostMaterials: new Map(), depthOnly,
+    info, holder, meshes, pivot, wheels: wheels.map((w) => addBlur(holder, w)), ghostMaterials: new Map(),
     studio: studioMaterials(), look: 'original', ghost: false,
   };
   blurMaterials(car);
@@ -505,7 +469,6 @@ export function disposeCar(car) {
   car.holder.traverse((o) => o.geometry?.dispose());
   materials.forEach((mat) => mat.dispose());
   car.ghostMaterials.forEach((mat) => mat.dispose());
-  car.depthOnly.dispose();
   textures.forEach((t) => {
     t.source?.data?.close?.();
     t.dispose();
