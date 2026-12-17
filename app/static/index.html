@@ -32,10 +32,10 @@
     <p id="status" class="status" role="status">Loading the car…</p>
   </header>
 
-  <section class="hud readout" aria-live="polite" aria-label="Rear-wing downforce">
-    <p class="label">Rear-wing downforce</p>
+  <section class="hud readout" aria-live="polite" aria-label="Aerodynamic force">
+    <p id="force-label" class="label">Rear-wing downforce</p>
     <p class="value"><span id="downforce">–</span><span class="unit">kN</span></p>
-    <p class="sub"><span id="downforce-kg">–</span> kg · estimate</p>
+    <p class="sub"><span id="downforce-kg">–</span> kg<span class="sep"> · </span><span id="force-note" class="note">estimate</span></p>
   </section>
 
   <section class="hud colorbar" aria-label="Air speed colour scale">
@@ -55,7 +55,7 @@
       </div>
       <div class="dock-group speed">
         <label class="label" for="speed">Speed</label>
-        <input id="speed" type="range" min="80" max="320" step="10" value="200">
+        <input id="speed" type="range" min="60" max="320" step="10" value="200">
         <output id="speed-out" for="speed">200 km/h</output>
       </div>
       <div class="dock-group">

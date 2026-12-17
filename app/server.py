@@ -25,6 +25,7 @@ from app.api import BadRequest, pack_lines, parse_car, parse_wing  # noqa: E402
 from carviz.palette import SPEED_STOPS, VELOCITY_RANGE  # noqa: E402
 from carviz.wings import VARIANTS  # noqa: E402
 from cars import catalog  # noqa: E402
+from cfd.case import SI_RHO, SI_U  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "app" / "static"
@@ -48,19 +49,31 @@ def solve_into(cache: Path, car: str, name: str) -> None:
     os.replace(tmp, cache)
 
 
-def cached_flow(cache: Path) -> dict | None:
+LINES = ("points", "speed", "counts")
+CFD = LINES + ("downforce_n", "drag_n")
+
+
+def cached_flow(cache: Path, keys: tuple[str, ...] = LINES, rebuildable: bool = True) -> dict | None:
     try:
         with np.load(cache) as data:
-            return {key: data[key] for key in ("points", "speed", "counts")}
+            return {key: data[key] for key in keys}
     except FileNotFoundError:
         return None
     except UNREADABLE:
+        if not rebuildable:
+            log.warning("%s is unreadable; showing the estimate instead", cache)
+            return None
         log.warning("cache %s is unreadable, solving it again", cache)
         cache.unlink(missing_ok=True)
         return None
 
 
 def flow_blob(car: str, name: str) -> bytes:
+    cfd = cached_flow(ASSETS / car / f"cfd_{name}.npz", CFD, rebuildable=False)
+    if cfd is not None:
+        dynamic = SI_RHO * SI_U**2
+        return pack_lines(cfd["points"], cfd["speed"], cfd["counts"], {
+            "source": "cfd", "lift_area": float(cfd["downforce_n"]) / dynamic, "drag_area": float(cfd["drag_n"]) / dynamic})
     # shortcut: cache is keyed by car and wing only, delete build/app/*/flow_*.npz after changing the solver or a car
     cache = ASSETS / car / f"flow_{name}.npz"
     data = cached_flow(cache)
@@ -70,7 +83,7 @@ def flow_blob(car: str, name: str) -> bytes:
             if data is None:
                 solve_into(cache, car, name)
                 data = cached_flow(cache)
-    return pack_lines(data["points"], data["speed"], data["counts"], {"lift_area": catalog.lift_area(car, name)})
+    return pack_lines(data["points"], data["speed"], data["counts"], {"source": "estimate", "lift_area": catalog.lift_area(car, name)})
 
 
 @functools.cache

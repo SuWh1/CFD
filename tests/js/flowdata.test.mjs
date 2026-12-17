@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { colourTable, parseFlow, parseRange, velocityColour } from '../../app/static/flowdata.js';
+import { colourTable, forceReadout, parseFlow, parseRange, velocityColour } from '../../app/static/flowdata.js';
 
 function packed(counts, points, speed) {
   let header = new TextEncoder().encode(JSON.stringify({ counts, lift_area: 0.5 }));
@@ -51,4 +51,24 @@ test('should accept a colour range only when it is a real increasing range', () 
   assert.equal(parseRange('', '100'), null);
   assert.equal(parseRange('-5', '100'), null);
   assert.equal(parseRange('20', '900'), null);
+});
+
+test('should report whole-car downforce and drag for a CFD flow', () => {
+  const r = forceReadout({ source: 'cfd', lift: 0.5, drag: 0.25 }, 40);
+  assert.ok(Math.abs(r.newtons - 980) < 1e-9);
+  assert.equal(r.label, 'Downforce · whole car');
+  assert.equal(r.note, 'drag 0.49 kN · CFD');
+});
+
+test('should call it lift, not negative downforce, when the CFD car lifts', () => {
+  const r = forceReadout({ source: 'cfd', lift: -0.5, drag: 0.25 }, 40);
+  assert.ok(Math.abs(r.newtons - 980) < 1e-9);
+  assert.equal(r.label, 'Lift · whole car');
+});
+
+test('should report the rear-wing estimate when no CFD run exists', () => {
+  const r = forceReadout({ source: 'estimate', lift: 0.5, drag: 0 }, 40);
+  assert.ok(Math.abs(r.newtons - 980) < 1e-9);
+  assert.equal(r.label, 'Rear-wing downforce');
+  assert.equal(r.note, 'estimate');
 });

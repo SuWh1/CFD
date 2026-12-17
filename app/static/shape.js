@@ -118,3 +118,15 @@ export function sampleBlend({ a, b }, t, out = { ...a, ...Object.fromEntries(FIE
   }
   return out;
 }
+
+export function pointAt({ points, time }, start, count, t, out) {
+  let lo = start;
+  let hi = start + count - 1;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (time[mid] <= t) lo = mid; else hi = mid;
+  }
+  const k = Math.min(Math.max((t - time[lo]) / Math.max(time[hi] - time[lo], 1e-6), 0), 1);
+  for (let j = 0; j < 3; j++) out[j] = points[lo * 3 + j] + (points[hi * 3 + j] - points[lo * 3 + j]) * k;
+  return lo;
+}

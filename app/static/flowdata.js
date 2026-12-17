@@ -42,3 +42,17 @@ export function velocityColour(meta, metresPerSecond) {
   const [lo, hi] = meta.velocity;
   return rampColour(meta.stops, (metresPerSecond - lo) / (hi - lo));
 }
+
+const AIR_DENSITY = 1.225;
+
+export function forceReadout({ source, lift, drag }, metresPerSecond) {
+  const q = AIR_DENSITY * metresPerSecond * metresPerSecond;
+  const newtons = q * lift;
+  return source === 'cfd'
+    ? {
+        newtons: Math.abs(newtons),
+        label: newtons < 0 ? 'Lift · whole car' : 'Downforce · whole car',
+        note: `drag ${((q * drag) / 1000).toFixed(2)} kN · CFD`,
+      }
+    : { newtons, label: 'Rear-wing downforce', note: 'estimate' };
+}

@@ -1,13 +1,13 @@
 import * as THREE from 'three';
 import { colourTable } from './flowdata.js';
-import { unitHash } from './shape.js';
+import { pointAt, unitHash } from './shape.js';
 
-const RATE = 1.4;
 const SPACING = 2.0;
 const PERIOD = 20;
 const ARROW_SHARE = 0.5;
 const WAKE_FADE = 1.6;
-const REF_SPEED = 200 / 3.6;
+const TRAIL = 6;
+const TRAIL_GLOW = 0.55;
 
 function sideGeometry(shape, side, position, colour) {
   const order = [...shape.keys.keys()].filter((k) => shape.side[k] === side).sort((p, q) => shape.rank[p] - shape.rank[q]);
@@ -75,10 +75,6 @@ export function hideSide(group, side) {
   group.children.forEach((lines) => { lines.visible = side === 0 || lines.userData.side !== side; });
 }
 
-export function simSeconds(realSeconds, inletMs) {
-  return realSeconds * RATE * (inletMs / REF_SPEED);
-}
-
 export class Arrows {
   constructor(shape, carLength) {
     this.tracks = [];
@@ -87,15 +83,23 @@ export class Arrows {
     shape.keys.forEach((key, k) => {
       if (shape.counts[k] < 4 || unitHash(`${key}:arrows`) >= ARROW_SHARE) return;
       for (let j = 0; j < PERIOD / SPACING; j++) {
-        this.tracks.push({ line: k, start: shape.starts[k], count: shape.counts[k], side: shape.side[k], rank: shape.rank[k], phase: unitHash(`${key}:${j}`) * PERIOD });
+        this.tracks.push({ line: k, start: shape.starts[k], count: shape.counts[k], side: shape.side[k], rank: shape.rank[k], phase: (j + unitHash(`arrows:${key}`) + 0.7 * unitHash(`${j}:${key}`)) * SPACING });
       }
     });
     const cone = new THREE.ConeGeometry(0.011, 0.07, 8).rotateZ(-Math.PI / 2);
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
-    this.mesh = new THREE.InstancedMesh(cone, mat, this.tracks.length);
-    this.mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    this.mesh.frustumCulled = false;
-    this.mesh.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.tracks.length * 3), 3);
+    const glow = { transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false };
+    this.heads = new THREE.InstancedMesh(cone, new THREE.MeshBasicMaterial({ color: 0xffffff, ...glow }), this.tracks.length);
+    this.heads.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.heads.frustumCulled = false;
+    this.heads.instanceColor = new THREE.InstancedBufferAttribute(new Float32Array(this.tracks.length * 3), 3);
+    const trail = new THREE.BufferGeometry();
+    const vertices = this.tracks.length * TRAIL * 2 * 3;
+    trail.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertices), 3).setUsage(THREE.DynamicDrawUsage));
+    trail.setAttribute('color', new THREE.BufferAttribute(new Float32Array(vertices), 3).setUsage(THREE.DynamicDrawUsage));
+    this.trail = new THREE.LineSegments(trail, new THREE.LineBasicMaterial({ vertexColors: true, ...glow }));
+    this.trail.frustumCulled = false;
+    this.mesh = new THREE.Group().add(this.heads, this.trail);
+    this.ring = Array.from({ length: TRAIL + 1 }, () => [0, 0, 0]);
     this.tmp = { m: new THREE.Matrix4(), q: new THREE.Quaternion(), d: new THREE.Vector3(), x: new THREE.Vector3(1, 0, 0), p: new THREE.Vector3(), s: new THREE.Vector3(1, 1, 1), c: new THREE.Color() };
   }
 
@@ -103,34 +107,38 @@ export class Arrows {
     this.cutoff = fraction;
   }
 
-  update(simTime, hidden, shape) {
+  update(simTime, hidden, shape, streak) {
     const { m, q, d, x, p, s, c } = this.tmp;
     const { points: pts, time } = shape;
+    const pos = this.trail.geometry.attributes.position;
+    const col = this.trail.geometry.attributes.color;
     this.tracks.forEach((tr, idx) => {
       const total = time[tr.start + tr.count - 1];
       const tau = (tr.phase + simTime) % PERIOD;
       let alpha = 0;
       if (tau <= total && tr.rank < this.cutoff && (hidden === 0 || tr.side !== hidden)) {
-        let lo = tr.start;
-        let hi = tr.start + tr.count - 1;
-        while (hi - lo > 1) {
-          const mid = (lo + hi) >> 1;
-          if (time[mid] <= tau) lo = mid; else hi = mid;
-        }
-        const k = (tau - time[lo]) / Math.max(time[hi] - time[lo], 1e-6);
-        const a = lo * 3;
-        const b = hi * 3;
-        p.set(pts[a] + (pts[b] - pts[a]) * k, pts[a + 1] + (pts[b + 1] - pts[a + 1]) * k, pts[a + 2] + (pts[b + 2] - pts[a + 2]) * k);
-        d.set(pts[b] - pts[a], pts[b + 1] - pts[a + 1], pts[b + 2] - pts[a + 2]).normalize();
+        const lo = pointAt(shape, tr.start, tr.count, tau, this.ring[0]);
+        p.fromArray(this.ring[0]);
+        d.set(pts[lo * 3 + 3] - pts[lo * 3], pts[lo * 3 + 4] - pts[lo * 3 + 1], pts[lo * 3 + 5] - pts[lo * 3 + 2]).normalize();
         q.setFromUnitVectors(x, d);
         const wake = Math.min(Math.max((this.wakeEnd - p.x) / WAKE_FADE, 0), 1);
         alpha = Math.min(tau / 0.6, (total - tau) / 0.6, 1) * wake * shape.presence[tr.line];
+        for (let i = 1; i <= TRAIL; i++) pointAt(shape, tr.start, tr.count, tau - (streak * i) / TRAIL, this.ring[i]);
       }
       m.compose(p, q, s.setScalar(alpha > 0.02 ? 1 : 0));
-      this.mesh.setMatrixAt(idx, m);
-      this.mesh.setColorAt(idx, c.setScalar(Math.max(alpha, 0) * 0.85));
+      this.heads.setMatrixAt(idx, m);
+      this.heads.setColorAt(idx, c.setScalar(Math.max(alpha, 0) * 0.85));
+      for (let i = 0; i < TRAIL; i++) {
+        const v = (idx * TRAIL + i) * 2;
+        pos.array.set(this.ring[i], v * 3);
+        pos.array.set(this.ring[i + 1], v * 3 + 3);
+        col.array.fill(Math.max(alpha, 0) * TRAIL_GLOW * (1 - i / TRAIL), v * 3, v * 3 + 3);
+        col.array.fill(Math.max(alpha, 0) * TRAIL_GLOW * (1 - (i + 1) / TRAIL), v * 3 + 3, v * 3 + 6);
+      }
     });
-    this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.instanceColor.needsUpdate = true;
+    this.heads.instanceMatrix.needsUpdate = true;
+    this.heads.instanceColor.needsUpdate = true;
+    pos.needsUpdate = true;
+    col.needsUpdate = true;
   }
 }

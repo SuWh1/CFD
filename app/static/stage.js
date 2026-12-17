@@ -3,12 +3,28 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FOV, fitFov, glide, viewOffset } from './framing.js';
+import { FULL_TURN, MAX_SMEAR, SHUTTER, SPINNING, beyondRim, blurAngles, rimTurn, roadShift, wheelOf } from './wheels.js';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
 const ENVIRONMENT = { original: 0.85, studio: 0.3 };
 const GLASS_OPACITY = 0.35;
 const MAX_TEXTURE = 2048;
+const ROAD_TILE = 12;
+const ROAD_WIDTH = 16;
+const ROAD_LENGTH = 72;
+const LANE = 3.6;
+const DASH = 3;
+const GHOSTS = 12;
+const GHOST_ALPHA = 0.25;
+const TYRE_SHUTTER = 0.25; // a long exposure: lettering smeared over one real 1/60 s frame still crawled round the tyre
+const BLUR = {
+  rim: { maxSmear: MAX_SMEAR, shutter: SHUTTER, solid: false },
+  disc: { maxSmear: MAX_SMEAR, shutter: SHUTTER, solid: false },
+  tire: { maxSmear: FULL_TURN, shutter: TYRE_SHUTTER, solid: true },
+};
+const DEPTH_ORDER = -0.6; // after the road and its shadow, before the flow lines, so lines in front of a blurred wheel still show
+const GHOST_ORDER = -0.5;
 
 export function viewsFor(length) {
   const cx = length / 2;
@@ -40,7 +56,7 @@ export function createStage(canvas) {
   controls.maxDistance = 25;
   controls.addEventListener('start', () => cancelAnimationFrame(moving));
   addLights(scene);
-  addFloor(scene);
+  const road = addFloor(scene, renderer);
   const view = { w: 0, h: 0, at: [0, 0, 0, 0], to: [0, 0, 0, 0] };
   const place = () => {
     const [left, right, top, bottom] = view.at;
@@ -73,7 +89,7 @@ export function createStage(canvas) {
     if (el) observer.observe(el);
   });
   resize();
-  const stage = { renderer, scene, camera, controls, settle, views: viewsFor(4.6) };
+  const stage = { renderer, scene, camera, controls, settle, road, shadow: addShadow(scene), views: viewsFor(4.6) };
   goTo(stage, 'hero', false);
   return stage;
 }
@@ -103,15 +119,86 @@ function addLights(scene) {
   scene.add(key, rim, fill, new THREE.AmbientLight(0xffffff, 0.04));
 }
 
-function addFloor(scene) {
+function canvasOf(size, draw) {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  draw(canvas.getContext('2d'), size);
+  return canvas;
+}
+
+function drawAsphalt(g, size) {
+  let seed = 7;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  g.fillStyle = '#0d0f12';
+  g.fillRect(0, 0, size, size);
+  for (let i = 0; i < 60000; i++) {
+    g.fillStyle = rnd() > 0.5 ? `rgba(40, 44, 50, ${0.05 + 0.1 * rnd()})` : `rgba(0, 0, 0, ${0.15 + 0.25 * rnd()})`;
+    g.fillRect(rnd() * size, rnd() * size, 18 + rnd() * 60, 1 + rnd());
+  }
+  const across = (y) => size / 2 + (y / ROAD_WIDTH) * size;
+  const dash = (DASH / ROAD_TILE) * size;
+  const paint = g.createLinearGradient(0, 0, dash, 0);
+  [[0, 0], [0.25, 0.26], [0.75, 0.26], [1, 0]].forEach(([at, a]) => paint.addColorStop(at, `rgba(214, 219, 224, ${a})`));
+  g.fillStyle = paint;
+  [-LANE / 2, LANE / 2].forEach((y) => g.fillRect(0, across(y) - 4, dash, 8));
+}
+
+function drawFade(g, size) {
+  const img = g.createImageData(size, size);
+  const ease = (t) => Math.min(Math.max(t, 0), 1) ** 2 * (3 - 2 * Math.min(Math.max(t, 0), 1));
+  for (let v = 0; v < size; v++) {
+    for (let u = 0; u < size; u++) {
+      const a = 255 * ease(Math.min(u, size - u) / (0.2 * size)) * ease(Math.min(v, size - v) / (0.18 * size));
+      img.data.set([a, a, a, 255], 4 * (v * size + u));
+    }
+  }
+  g.putImageData(img, 0, 0);
+}
+
+function addFloor(scene, renderer) {
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(80, 80), new THREE.MeshBasicMaterial({ color: 0x040506 }));
-  floor.position.set(2.3, 0, -0.001);
-  const grid = new THREE.GridHelper(40, 80, 0x262c33, 0x14181c);
-  grid.rotation.x = Math.PI / 2;
-  grid.position.set(2.3, 0, 0.001);
-  grid.material.transparent = true;
-  grid.material.opacity = 0.7;
-  scene.add(floor, grid);
+  floor.position.set(2.3, 0, -0.002);
+  const asphalt = new THREE.CanvasTexture(canvasOf(1024, drawAsphalt));
+  asphalt.colorSpace = THREE.SRGBColorSpace;
+  asphalt.wrapS = THREE.RepeatWrapping;
+  asphalt.repeat.set(ROAD_LENGTH / ROAD_TILE, 1);
+  asphalt.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const road = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_LENGTH, ROAD_WIDTH), new THREE.MeshBasicMaterial({
+    map: asphalt, alphaMap: new THREE.CanvasTexture(canvasOf(256, drawFade)), transparent: true, depthWrite: false,
+  }));
+  road.position.set(2.3, 0, -0.001);
+  road.renderOrder = -2;
+  scene.add(floor, road);
+  return asphalt;
+}
+
+function addShadow(scene) {
+  const blur = canvasOf(256, (g, size) => {
+    const r = g.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+    r.addColorStop(0, 'rgba(0, 0, 0, 0.96)');
+    r.addColorStop(0.6, 'rgba(0, 0, 0, 0.75)');
+    r.addColorStop(1, 'rgba(0, 0, 0, 0)');
+    g.fillStyle = r;
+    g.fillRect(0, 0, size, size);
+  });
+  const shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+    map: new THREE.CanvasTexture(blur), transparent: true, depthWrite: false,
+  }));
+  shadow.renderOrder = -1;
+  shadow.visible = false;
+  scene.add(shadow);
+  return shadow;
+}
+
+export function fitShadow(stage, [length, width]) {
+  stage.shadow.scale.set(length * 1.18, width * 1.3, 1);
+  stage.shadow.position.set(length / 2, 0, 0.002);
+  stage.shadow.visible = true;
+}
+
+export function rollRoad(stage, simTime) {
+  stage.road.offset.x = roadShift(simTime, ROAD_TILE);
 }
 
 let moving = 0;
@@ -167,24 +254,21 @@ function tameGlass(material) {
   material.depthWrite = false;
 }
 
-function splitWing(mesh, triangles, pivot) {
-  const g = mesh.geometry;
-  const index = g.index ? g.index.array : Uint32Array.from({ length: g.getAttribute('position').count }, (_, i) => i);
-  const isWing = new Uint8Array(index.length / 3);
-  triangles.forEach((t) => { isWing[t] = 1; });
-  const body = [];
-  const wing = [];
-  for (let t = 0; t < isWing.length; t++) (isWing[t] ? wing : body).push(index[3 * t], index[3 * t + 1], index[3 * t + 2]);
-  const share = (ids) => {
-    const out = new THREE.BufferGeometry();
-    Object.entries(g.attributes).forEach(([name, attr]) => out.setAttribute(name, attr));
-    out.setIndex(ids);
-    out.boundingSphere = g.boundingSphere;
-    return out;
-  };
-  mesh.geometry = share(body);
-  const part = new THREE.Mesh(share(wing), mesh.material);
-  part.userData = { ...mesh.userData, studio: 'wing' };
+function indexOf(g) {
+  return g.index ? g.index.array : Uint32Array.from({ length: g.getAttribute('position').count }, (_, i) => i);
+}
+
+function sharing(g, ids) {
+  const out = new THREE.BufferGeometry();
+  Object.entries(g.attributes).forEach(([name, attr]) => out.setAttribute(name, attr));
+  out.setIndex(ids);
+  out.boundingSphere = g.boundingSphere;
+  return out;
+}
+
+function detach(mesh, ids, pivot, studio) {
+  const part = new THREE.Mesh(sharing(mesh.geometry, ids), mesh.material);
+  part.userData = { ...mesh.userData, studio };
   mesh.parent.add(part);
   part.position.copy(mesh.position);
   part.quaternion.copy(mesh.quaternion);
@@ -192,6 +276,118 @@ function splitWing(mesh, triangles, pivot) {
   part.updateMatrixWorld(true);
   pivot.attach(part);
   return part;
+}
+
+function splitWing(mesh, triangles, pivot) {
+  const index = indexOf(mesh.geometry);
+  const isWing = new Uint8Array(index.length / 3);
+  triangles.forEach((t) => { isWing[t] = 1; });
+  const body = [];
+  const wing = [];
+  for (let t = 0; t < isWing.length; t++) (isWing[t] ? wing : body).push(index[3 * t], index[3 * t + 1], index[3 * t + 2]);
+  const part = detach(mesh, wing, pivot, 'wing');
+  mesh.geometry = sharing(mesh.geometry, body);
+  return part;
+}
+
+function splitWheels(mesh, wheels, pivots) {
+  const index = indexOf(mesh.geometry);
+  const position = mesh.geometry.getAttribute('position');
+  const v = new THREE.Vector3();
+  const groups = wheels.map(() => []);
+  const tyres = wheels.map(() => []);
+  const rest = [];
+  for (let t = 0; t < index.length; t += 3) {
+    const c = [0, 0, 0];
+    for (let k = 0; k < 3; k++) {
+      v.fromBufferAttribute(position, index[t + k]).applyMatrix4(mesh.matrixWorld);
+      c[0] += v.x / 3;
+      c[1] += v.y / 3;
+      c[2] += v.z / 3;
+    }
+    const w = wheelOf(c, wheels);
+    const into = w < 0 ? rest : mesh.userData.studio === 'rim' && beyondRim(c, wheels[w]) ? tyres[w] : groups[w];
+    into.push(index[t], index[t + 1], index[t + 2]);
+  }
+  const parts = [
+    ...groups.flatMap((ids, w) => (ids.length ? [detach(mesh, ids, pivots[w], mesh.userData.studio)] : [])),
+    ...tyres.flatMap((ids, w) => (ids.length ? [detach(mesh, ids, pivots[w], 'tire')] : [])),
+  ];
+  if (parts.length) mesh.geometry = sharing(mesh.geometry, rest);
+  return parts;
+}
+
+function addBlur(holder, wheel, depthOnly) {
+  const blurs = Object.entries(BLUR).flatMap(([studio, { maxSmear, shutter, solid }]) => {
+    const parts = wheel.pivot.children.filter((p) => p.userData.studio === studio);
+    if (!parts.length) return [];
+    const depth = solid ? [] : parts.map((part) => {
+      const mask = new THREE.Mesh(part.geometry, depthOnly);
+      mask.position.copy(part.position);
+      mask.quaternion.copy(part.quaternion);
+      mask.scale.copy(part.scale);
+      mask.renderOrder = DEPTH_ORDER;
+      mask.visible = false;
+      wheel.pivot.add(mask);
+      return mask;
+    });
+    const ghosts = Array.from({ length: GHOSTS }, (_, k) => {
+      const ghost = new THREE.Group();
+      ghost.userData.solid = solid && k === 0;
+      ghost.position.copy(wheel.pivot.position);
+      ghost.visible = false;
+      parts.forEach((part) => {
+        const copy = new THREE.Mesh(part.geometry);
+        copy.position.copy(part.position);
+        copy.quaternion.copy(part.quaternion);
+        copy.scale.copy(part.scale);
+        copy.renderOrder = GHOST_ORDER;
+        copy.userData.source = part;
+        ghost.add(copy);
+      });
+      holder.add(ghost);
+      return ghost;
+    });
+    return [{ parts, depth, ghosts, maxSmear, shutter }];
+  });
+  return { ...wheel, blurs, angle: 0 };
+}
+
+function blurMaterials(car) {
+  car.ghostMaterials.forEach((m) => m.dispose());
+  car.ghostMaterials.clear();
+  car.wheels.forEach((w) => w.blurs.forEach((b) => b.ghosts.forEach((ghost) => ghost.children.forEach((copy) => {
+    const source = copy.userData.source.material;
+    if (ghost.userData.solid) {
+      copy.material = source;
+      return;
+    }
+    if (!car.ghostMaterials.has(source)) {
+      car.ghostMaterials.set(source, Object.assign(source.clone(), {
+        transparent: true, opacity: source.opacity * GHOST_ALPHA, depthWrite: false,
+        polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4,
+      }));
+    }
+    copy.material = car.ghostMaterials.get(source);
+  }))));
+}
+
+export function spinWheels(car, seconds, speed) {
+  car.wheels.forEach((w) => {
+    w.angle += rimTurn(speed, w.radius, seconds);
+    const angle = w.angle;
+    w.pivot.rotation.y = angle;
+    w.blurs.forEach((b) => {
+      const angles = blurAngles(angle, speed / w.radius, b.shutter, GHOSTS, b.maxSmear);
+      const blurred = angles.length > 0;
+      b.parts.forEach((p) => { p.visible = !blurred; });
+      b.depth.forEach((d) => { d.visible = blurred && !car.ghost; });
+      b.ghosts.forEach((ghost, k) => {
+        ghost.visible = blurred;
+        if (blurred) ghost.rotation.y = angles[k];
+      });
+    });
+  });
 }
 
 export async function loadCar(info, signal) {
@@ -206,6 +402,12 @@ export async function loadCar(info, signal) {
   pivot.position.set(info.wing.pivot[0], 0, info.wing.pivot[1]);
   const holder = new THREE.Group();
   holder.add(model, pivot);
+  const wheels = info.wheels.map((w) => {
+    const hub = new THREE.Group();
+    hub.position.set(w.x, (w.y0 + w.y1) / 2, w.z);
+    holder.add(hub);
+    return { pivot: hub, radius: w.radius };
+  });
   holder.updateMatrixWorld(true);
   const studio = new Map(info.studio.map(([mesh, prim, name]) => [`${mesh}:${prim}`, name]));
   const byKey = new Map();
@@ -223,7 +425,16 @@ export async function loadCar(info, signal) {
     const o = byKey.get(`${mesh}:${prim}`);
     if (o) meshes.push(splitWing(o, tris, pivot));
   });
-  return { info, holder, meshes, pivot, studio: studioMaterials(), look: 'original', ghost: false };
+  meshes.filter((o) => SPINNING.has(o.userData.studio)).forEach((o) => {
+    meshes.push(...splitWheels(o, info.wheels, wheels.map((w) => w.pivot)));
+  });
+  const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false, transparent: true, side: THREE.DoubleSide });
+  const car = {
+    info, holder, meshes, pivot, wheels: wheels.map((w) => addBlur(holder, w, depthOnly)), ghostMaterials: new Map(), depthOnly,
+    studio: studioMaterials(), look: 'original', ghost: false,
+  };
+  blurMaterials(car);
+  return car;
 }
 
 function allMaterials(car) {
@@ -246,6 +457,7 @@ export function applyLook(stage, car, look, ghost) {
     mat.depthWrite = see ? false : base.depthWrite;
     mat.needsUpdate = true;
   });
+  blurMaterials(car);
 }
 
 export function poseWing(car, deltaDeg) {
@@ -292,6 +504,8 @@ export function disposeCar(car) {
   const textures = texturesOf(materials);
   car.holder.traverse((o) => o.geometry?.dispose());
   materials.forEach((mat) => mat.dispose());
+  car.ghostMaterials.forEach((mat) => mat.dispose());
+  car.depthOnly.dispose();
   textures.forEach((t) => {
     t.source?.data?.close?.();
     t.dispose();

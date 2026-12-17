@@ -1,16 +1,20 @@
-import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity, simSeconds } from './flow.js';
-import { parseFlow, parseRange, velocityColour } from './flowdata.js';
+import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity } from './flow.js';
+import { forceReadout, parseFlow, parseRange, velocityColour } from './flowdata.js';
 import { readPrefs, savePrefs } from './prefs.js';
 import { blendShapes, flowShape, sampleBlend } from './shape.js';
-import { applyLook, createStage, disposeCar, goTo, loadCar, okJson, poseWing, prepareCar, viewsFor } from './stage.js';
+import { SHUTTER, travel } from './wheels.js';
+import {
+  applyLook, createStage, disposeCar, fitShadow, goTo, loadCar, okJson, poseWing, prepareCar, rollRoad, spinWheels, viewsFor,
+} from './stage.js';
 
 const $ = (sel) => document.querySelector(sel);
 const WING_NAMES = { gt3rs: 'Stock', high: 'Steep', low: 'Shallow' };
 const DIMMED = 0.2;
 const TAIL_PAST_CAR = 4.5;
-const MORPH_MS = matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 1100;
+const REDUCED_MOTION = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const MORPH_MS = REDUCED_MOTION ? 0 : 1100;
 const state = {
-  ticket: 0, abort: null, car: null, carId: null, wing: 'gt3rs', want: { car: null, wing: 'gt3rs' }, speedKmh: 200, liftArea: 0,
+  ticket: 0, abort: null, car: null, carId: null, wing: 'gt3rs', want: { car: null, wing: 'gt3rs' }, speedKmh: 200, liftArea: 0, dragArea: 0, source: 'estimate',
   view: 'hero', lines: null, arrows: null, blend: null, live: null, morph: null, wingDeg: 0, showLines: true, showArrows: true, ghost: false, nearSide: true, look: 'original',
   density: 0.5, lineOpacity: 1, dim: 1, arrowSpeed: 1, range: [20, 100], recolourPending: false,
 };
@@ -48,12 +52,14 @@ function paintSlider(input) {
 
 function updateReadouts() {
   const u = state.speedKmh / 3.6;
-  const newtons = 1.225 * u * u * state.liftArea;
+  const force = forceReadout({ source: state.source, lift: state.liftArea, drag: state.dragArea }, u);
   $('#speed-out').textContent = `${state.speedKmh} km/h`;
   $('#inlet-kmh').textContent = String(state.speedKmh);
   $('#inlet-ms').textContent = u.toFixed(1);
-  $('#downforce').textContent = (newtons / 1000).toFixed(2);
-  $('#downforce-kg').textContent = `≈ ${Math.round(newtons / 9.81)}`;
+  $('#force-label').textContent = force.label;
+  $('#force-note').textContent = force.note;
+  $('#downforce').textContent = (force.newtons / 1000).toFixed(2);
+  $('#downforce-kg').textContent = `≈ ${Math.round(force.newtons / 9.81)}`;
   paintSlider($('#speed'));
 }
 
@@ -118,6 +124,7 @@ function stepMorph(meta, now) {
   state.wingDeg = m.from.deg + (m.to.deg - m.from.deg) * e;
   poseWing(state.car, state.wingDeg);
   state.liftArea = m.from.lift + (m.to.lift - m.from.lift) * e;
+  state.dragArea = m.from.drag + (m.to.drag - m.from.drag) * e;
   updateReadouts();
   if (k >= 1) state.morph = null;
 }
@@ -125,10 +132,12 @@ function stepMorph(meta, now) {
 function showFlow(stage, meta, flow, wing, morph) {
   const length = state.car.info.dims[0];
   const target = flowShape(flow, length + TAIL_PAST_CAR);
-  const to = { deg: meta.variants[wing], lift: flow.header.lift_area };
+  const to = { deg: meta.variants[wing], lift: flow.header.lift_area, drag: flow.header.drag_area ?? 0 };
+  const sameForce = state.source === flow.header.source;
+  state.source = flow.header.source;
   state.blend = blendShapes(morph && state.live ? state.live : target, target);
   state.live = sampleBlend(state.blend, 0);
-  state.morph = { start: performance.now(), duration: morph ? MORPH_MS : 0, from: morph ? { deg: state.wingDeg, lift: state.liftArea } : to, to };
+  state.morph = { start: performance.now(), duration: morph ? MORPH_MS : 0, from: morph ? { deg: state.wingDeg, lift: sameForce ? state.liftArea : to.lift, drag: sameForce ? state.dragArea : to.drag } : to, to };
   [state.lines, state.arrows?.mesh].forEach(dispose);
   state.lines = buildLines(state.live);
   state.arrows = new Arrows(state.live, length);
@@ -146,6 +155,7 @@ function placeCar(stage, car) {
   stage.scene.add(car.holder);
   applyLook(stage, car, state.look, state.ghost);
   stage.views = viewsFor(car.info.dims[0]);
+  fitShadow(stage, car.info.dims);
   goTo(stage, state.view);
   $('#car-name').textContent = car.info.name;
   $('#car-tag').textContent = car.info.tag;
@@ -184,7 +194,7 @@ async function load(stage, meta, carId, wing) {
     if (car) placeCar(stage, car);
     state.wing = wing;
     showFlow(stage, meta, flow, wing, !car);
-    setStatus(`${WING_NAMES[wing]} wing · ${flow.header.counts.length} streamlines solved`);
+    setStatus(`${WING_NAMES[wing]} wing · ${flow.header.counts.length} streamlines ${flow.header.source === 'cfd' ? 'from CFD' : 'solved'}`);
   } catch (err) {
     carReady.then((late) => late && late !== state.car && disposeCar(late), () => {});
     if (ticket !== state.ticket) return;
@@ -374,15 +384,24 @@ async function main() {
   const stage = createStage($('#view'));
   let last = performance.now();
   let simTime = 0;
+  let distance = 0;
   stage.renderer.setAnimationLoop((now) => {
-    simTime += simSeconds((now - last) / 1000, state.speedKmh / 3.6) * state.arrowSpeed;
-    stage.settle((now - last) / 1000);
+    const dt = (now - last) / 1000;
+    const airMs = REDUCED_MOTION ? 0 : (state.speedKmh / 3.6) * state.arrowSpeed;
+    if (!REDUCED_MOTION) {
+      const step = travel(state.speedKmh, dt);
+      simTime += step * state.arrowSpeed;
+      distance += step;
+    }
+    stage.settle(dt);
     last = now;
     stage.controls.update();
     const side = state.nearSide ? cameraSide(stage.camera) : 0;
     if (state.morph) stepMorph(meta, now);
     if (state.lines) hideSide(state.lines, side);
-    state.arrows?.update(simTime, side, state.live);
+    state.arrows?.update(simTime, side, state.live, airMs * SHUTTER);
+    if (state.car) spinWheels(state.car, dt, REDUCED_MOTION ? 0 : state.speedKmh / 3.6);
+    rollRoad(stage, distance);
     stage.renderer.render(stage.scene, stage.camera);
   });
   let meta;

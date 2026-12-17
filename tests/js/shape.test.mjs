@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { blendShapes, flowShape, sampleBlend, unitHash } from '../../app/static/shape.js';
+import { blendShapes, flowShape, pointAt, sampleBlend, unitHash } from '../../app/static/shape.js';
 
 const TAIL = 10;
 
@@ -80,4 +80,22 @@ test('should spread line ranks so a density setting shows a fair subset', () => 
   const shown = ranks.filter((r) => r < 0.5).length;
   assert.ok(ranks.every((r) => r >= 0 && r < 1));
   assert.ok(shown > 160 && shown < 240, `${shown} of 400`);
+});
+
+test('should place a point along a line by travel time, faster where the air is faster', () => {
+  const line = { points: Float32Array.of(9, 9, 9, 0, 0, 0, 1, 0, 0, 3, 0, 0), time: Float32Array.of(0, 0, 1, 2) };
+  const out = [0, 0, 0];
+  assert.equal(pointAt(line, 1, 3, 1.5, out), 2);
+  assert.deepEqual(out, [2, 0, 0]);
+  pointAt(line, 1, 3, 0.5, out);
+  assert.deepEqual(out, [0.5, 0, 0]);
+});
+
+test('should hold a point at the ends of its line instead of running off it', () => {
+  const line = { points: Float32Array.of(0, 0, 0, 1, 0, 0, 3, 0, 0), time: Float32Array.of(0, 1, 2) };
+  const out = [0, 0, 0];
+  pointAt(line, 0, 3, -4, out);
+  assert.deepEqual(out, [0, 0, 0]);
+  pointAt(line, 0, 3, 9, out);
+  assert.deepEqual(out, [3, 0, 0]);
 });
