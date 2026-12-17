@@ -1,0 +1,10 @@
+.venv/
+build/
+__pycache__/
+.pytest_cache/
+.coverage
+.impeccable/
+.DS_Store
+reference/paul/
+reference/web/
+reference/*.png
