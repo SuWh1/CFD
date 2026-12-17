@@ -1,0 +1,175 @@
+"""Cars the wind tunnel can load: downloaded glTF models placed in the car frame.
+
+Car frame: nose at x = 0, tail toward +x, ground at z = 0, centred on y = 0, in metres.
+"""
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
+
+import numpy as np
+
+from carviz.assembly import WingSpec
+from carviz.export import Part
+from carviz.gltf import Primitive, read_glb
+from carviz.mesh import Mesh
+from carviz.wings import VARIANTS, wing_gamma, wing_variant
+from cars import porsche_992_gt3rs
+
+ROOT = Path(__file__).resolve().parent.parent
+MATERIAL_WORDS = (
+    ("calliper", "caliper"), ("caliper", "caliper"), ("disc", "disc"), ("brake", "disc"),
+    ("tread", "tire"), ("sidewall", "tire"), ("tyre", "tire"), ("tire", "tire"),
+    ("wheel", "rim"), ("window", "window"), ("glass", "window"), ("glss", "window"), ("glaa", "window"),
+    ("light", "light"), ("lamp", "light"), ("led", "light"),
+    ("interior", "interior"), ("int_color", "interior"), ("seat", "interior"), ("cinture", "interior"),
+    ("chrome", "chrome"), ("paint", "paint"), ("coloured", "paint"), ("colored", "paint"),
+)
+WING_CHORD_MAX = 0.55
+
+
+def by_material_name(path: tuple[str, ...], material: str) -> str:
+    name = material.lower()
+    return next((studio for key, studio in MATERIAL_WORDS if key in name), "carbon")
+
+
+@dataclass(frozen=True)
+class CarSpec:
+    id: str
+    name: str
+    tag: str
+    scale: float
+    wing_box: tuple[tuple[float, float], tuple[float, float]]
+    classify: Callable[[tuple[str, ...], str], str] = by_material_name
+    wing_lift: float = 1.0
+
+    @property
+    def model(self) -> Path:
+        return ROOT / "reference" / self.id / "model.glb"
+
+
+CARS = {
+    spec.id: spec
+    for spec in (
+        # wing_lift sets each rear wing's circulation from published downforce, see ASSETS.md "Downforce"
+        CarSpec("porsche-992-gt3rs", "Porsche 911 GT3 RS", "992", 1.0, ((4.0, 4.56), (1.19, 1.42)), porsche_992_gt3rs.classify),
+        CarSpec("amg-gt3-2020", "Mercedes-AMG GT3", "2020", 100.0, ((4.15, 4.80), (1.06, 1.35)), wing_lift=1.34),
+        CarSpec("amg-gt-black-series-2021", "AMG GT Black Series", "2021", 100.0, ((3.98, 4.65), (1.05, 1.33)), wing_lift=1.34),
+        CarSpec("mercedes-w17-2026", "Mercedes W17", "F1 2026", 1.0, ((4.82, 5.45), (0.80, 1.10)), wing_lift=2.9),
+    )
+}
+
+
+def spec_of(car: str) -> CarSpec:
+    if car not in CARS:
+        raise ValueError(f"unknown car '{car}', choose one of {sorted(CARS)}")
+    return CARS[car]
+
+
+@cache
+def _placed(car: str) -> tuple[np.ndarray, tuple[Primitive, ...]]:
+    """glTF-to-car-frame matrix (glTF is y-up with the nose toward +z) and the primitives moved by it."""
+    spec = spec_of(car)
+    raw = read_glb(spec.model)
+    v = np.concatenate([p.verts for p in raw]) * spec.scale
+    k = spec.scale
+    matrix = np.array([
+        [0.0, 0.0, -k, v[:, 2].max()],
+        [-k, 0.0, 0.0, (v[:, 0].max() + v[:, 0].min()) / 2],
+        [0.0, k, 0.0, -v[:, 1].min()],
+        [0.0, 0.0, 0.0, 1.0],
+    ])
+    moved = tuple(
+        Primitive(p.path, p.material, p.verts @ matrix[:3, :3].T + matrix[:3, 3], p.faces, p.mesh, p.index) for p in raw
+    )
+    return matrix, moved
+
+
+def _wing_mask(car: str, prim: Primitive) -> np.ndarray:
+    (x0, x1), (z0, z1) = spec_of(car).wing_box
+    tri = prim.verts[prim.faces]
+    return np.all((tri[..., 0] >= x0) & (tri[..., 0] <= x1) & (tri[..., 2] >= z0) & (tri[..., 2] <= z1), axis=1)
+
+
+@cache
+def _wing_verts(car: str) -> np.ndarray:
+    _, prims = _placed(car)
+    return np.concatenate([p.verts[p.faces[_wing_mask(car, p)]].reshape(-1, 3) for p in prims])
+
+
+@cache
+def wing_spec(car: str) -> WingSpec:
+    v = _wing_verts(car)
+    chord = min(np.ptp(v[:, 0]), WING_CHORD_MAX)
+    return WingSpec(
+        le_x=float(v[:, 0].min()), le_z=float(np.median(v[:, 2])), chord=float(chord), span=float(np.ptp(v[:, 1])),
+        thickness=0.12, camber=0.07, pitch_deg=8.0, endplate=(0.0, 0.0, 0.0, 0.0), upright_y=0.0, upright_xz=(),
+        deck_z=float(v[:, 2].min()),
+    )
+
+
+def wing_pivot(car: str) -> tuple[float, float]:
+    w = wing_spec(car)
+    return (w.le_x + 0.25 * w.chord, w.le_z)
+
+
+def wing_pose(verts: np.ndarray, pivot: tuple[float, float], delta_deg: float) -> np.ndarray:
+    """Turn about the pivot; a positive angle lifts the trailing edge (more downforce)."""
+    t = -np.radians(delta_deg)
+    px, pz = pivot
+    dx, dz = verts[:, 0] - px, verts[:, 2] - pz
+    return np.column_stack([px + dx * np.cos(t) + dz * np.sin(t), verts[:, 1], pz - dx * np.sin(t) + dz * np.cos(t)])
+
+
+def _compact(verts: np.ndarray, faces: np.ndarray) -> Mesh:
+    used, inverse = np.unique(faces, return_inverse=True)
+    tri = inverse.reshape(-1, 3)
+    return Mesh(verts[used], np.column_stack([tri, -np.ones(len(tri), np.int64)]))
+
+
+def parts(car: str, wing: str = "gt3rs") -> list[Part]:
+    spec = spec_of(car)
+    wing_variant(wing_spec(car), wing)
+    delta = VARIANTS[wing]
+    _, prims = _placed(car)
+    out = []
+    for p in prims:
+        mask = _wing_mask(car, p)
+        if (~mask).any():
+            out.append(Part(p.path[-1], _compact(p.verts, p.faces[~mask]), spec.classify(p.path, p.material)))
+        if mask.any():
+            mesh = _compact(p.verts, p.faces[mask])
+            if delta:
+                mesh = Mesh(wing_pose(mesh.verts, wing_pivot(car), delta), mesh.faces)
+            out.append(Part(f"{p.path[-1]}_wing", mesh, "wing"))
+    return out
+
+
+def dims(car: str) -> tuple[float, float, float]:
+    _, prims = _placed(car)
+    v = np.concatenate([p.verts for p in prims])
+    return float(v[:, 0].max()), float(np.ptp(v[:, 1])), float(v[:, 2].max())
+
+
+def wing_circulation(car: str, wing: str) -> float:
+    """Circulation over inlet speed (m) of the rear wing at the named setting."""
+    base = wing_spec(car)
+    return wing_gamma(wing_variant(base, wing), base=base) * spec_of(car).wing_lift
+
+
+def lift_area(car: str, wing: str) -> float:
+    """Gamma/U times span (m^2): downforce = 1.225 * U^2 * this (Kutta-Joukowski)."""
+    return wing_circulation(car, wing) * wing_spec(car).span
+
+
+def app_payload(car: str) -> dict:
+    spec = spec_of(car)
+    matrix, prims = _placed(car)
+    wing = [[p.mesh, p.index, np.flatnonzero(_wing_mask(car, p)).tolist()] for p in prims]
+    return {
+        "id": car, "name": spec.name, "tag": spec.tag, "matrix": matrix.ravel().tolist(), "dims": dims(car),
+        "studio": [[p.mesh, p.index, spec.classify(p.path, p.material)] for p in prims],
+        "wing": {"pivot": wing_pivot(car), "triangles": [w for w in wing if w[2]]},
+        "lift": {name: lift_area(car, name) for name in VARIANTS},
+    }
