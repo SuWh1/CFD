@@ -68,9 +68,9 @@ def seeds(n_y: int, n_z: int) -> np.ndarray:
     return np.column_stack([np.full(y.size, -1.2), y, z])
 
 
-def body_lines(lines, sdf: np.ndarray, length: float):
+def body_lines(lines, sdf: np.ndarray, length: float, grid: Grid = GRID):
     """Lines that brush the car, plus a few free-stream lines for context."""
-    near = hugging(lines, lambda p: sample(sdf[..., None], GRID, p)[:, 0], max_dist=0.06, x_range=(0.0, length + 0.2))
+    near = hugging(lines, lambda p: sample(sdf[..., None], grid, p)[:, 0], max_dist=0.06, x_range=(0.0, length + 0.2))
     context = np.random.default_rng(9).random(len(lines)) < 0.08
     return [line for line, keep in zip(lines, near | context) if keep]
 
