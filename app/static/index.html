@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <link rel="icon" href="data:,">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Virtual Wind Tunnel</title>
+  <link rel="preload" href="fonts/barlow-semi-condensed-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/ibm-plex-mono-500.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    { "imports": { "three": "./vendor/three.module.min.js", "three/addons/": "./vendor/addons/" } }
+  </script>
+</head>
+<body>
+  <canvas id="view" aria-label="3D view of the car and the airflow around it"></canvas>
+
+  <header class="hud hud-top">
+    <h1>
+      <button id="car-button" class="car-button" aria-expanded="false" aria-controls="car-menu">
+        <span id="car-name">Loading</span> <span id="car-tag" class="tag"></span><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 9l6 6 6-6"/></svg>
+      </button>
+    </h1>
+    <div id="car-menu" class="menu" role="group" aria-label="Choose a car" hidden></div>
+    <p class="subtitle">Virtual wind tunnel</p>
+    <dl class="conditions">
+      <div><dt>Inlet</dt><dd><span id="inlet-kmh">200</span> km/h</dd></div>
+      <div><dt>Air speed</dt><dd><span id="inlet-ms">55.6</span> m/s</dd></div>
+      <div><dt>Yaw</dt><dd>0.0°</dd></div>
+      <div><dt>Ground</dt><dd>Moving</dd></div>
+    </dl>
+    <p id="status" class="status" role="status">Loading the car…</p>
+  </header>
+
+  <section class="hud readout" aria-live="polite" aria-label="Rear-wing downforce">
+    <p class="label">Rear-wing downforce</p>
+    <p class="value"><span id="downforce">–</span><span class="unit">kN</span></p>
+    <p class="sub"><span id="downforce-kg">–</span> kg · estimate</p>
+  </section>
+
+  <section class="hud colorbar" aria-label="Air speed colour scale">
+    <p class="label">Velocity <span class="unit">m/s</span></p>
+    <div class="scale"><div id="ticks" class="ticks"></div><div id="bar" class="bar"></div></div>
+  </section>
+
+  <div class="tray">
+    <nav class="dock" aria-label="Wind tunnel controls">
+      <div class="dock-group">
+        <span class="label" id="wing-label">Wing</span>
+        <div class="segmented" role="group" aria-labelledby="wing-label" id="wings">
+          <button data-wing="gt3rs" aria-pressed="true">Stock</button>
+          <button data-wing="high" aria-pressed="false">Steep</button>
+          <button data-wing="low" aria-pressed="false">Shallow</button>
+        </div>
+      </div>
+      <div class="dock-group speed">
+        <label class="label" for="speed">Speed</label>
+        <input id="speed" type="range" min="80" max="320" step="10" value="200">
+        <output id="speed-out" for="speed">200 km/h</output>
+      </div>
+      <div class="dock-group">
+        <span class="label" id="view-label">View</span>
+        <div class="segmented" role="group" aria-labelledby="view-label" id="views">
+          <button data-view="hero" aria-pressed="true">3/4</button>
+          <button data-view="side" aria-pressed="false">Side</button>
+          <button data-view="top" aria-pressed="false">Top</button>
+          <button data-view="front" aria-pressed="false">Front</button>
+          <button data-view="rear" aria-pressed="false">Rear</button>
+        </div>
+      </div>
+      <div class="dock-group tools">
+        <button id="settings-button" class="icon-button" aria-expanded="false" aria-controls="settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M21 4h-7M10 4H3M21 12h-9M8 12H3M21 20h-5M12 20H3M14 2v4M8 10v4M16 18v4"/></svg><span class="sr-only">Settings</span></button>
+      </div>
+    </nav>
+    <aside id="settings" class="panel" aria-label="Settings" hidden>
+      <div class="panel-head">
+        <p class="label">Settings</p>
+        <p class="hint">H hides every control · Esc closes</p>
+        <button id="settings-close" class="icon-button small" title="Close settings"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 6 6 18M6 6l12 12"/></svg><span class="sr-only">Close settings</span></button>
+      </div>
+      <div class="panel-body">
+        <div class="column">
+          <div class="group">
+            <p class="label" id="layers-label">Layers</p>
+            <div class="segmented toggles" role="group" aria-labelledby="layers-label">
+              <button data-toggle="lines" aria-pressed="true">Lines</button>
+              <button data-toggle="arrows" aria-pressed="true">Arrows</button>
+              <button data-toggle="ghost" aria-pressed="false">See-through</button>
+              <button data-toggle="nearside" aria-pressed="true" title="Hide the lines between the camera and the car">Hide near side</button>
+              <button data-toggle="readout" aria-pressed="true">Downforce</button>
+              <button data-toggle="legend" aria-pressed="true">Colour scale</button>
+            </div>
+          </div>
+        </div>
+        <div class="column">
+          <div class="group">
+            <label class="label" for="density">Line density <output id="density-out">50%</output></label>
+            <input id="density" type="range" min="10" max="100" step="5" value="50">
+          </div>
+          <div class="group">
+            <label class="label" for="opacity">Line opacity <output id="opacity-out">100%</output></label>
+            <input id="opacity" type="range" min="20" max="100" step="5" value="100">
+          </div>
+          <div class="group">
+            <label class="label" for="arrow-speed">Arrow speed <output id="arrow-speed-out">1.00×</output></label>
+            <input id="arrow-speed" type="range" min="0.25" max="3" step="0.25" value="1">
+          </div>
+        </div>
+        <div class="column">
+          <div class="group">
+            <p class="label" id="range-label">Colour scale <span class="unit">m/s</span></p>
+            <div class="range-fields" role="group" aria-labelledby="range-label">
+              <label>Min <input id="range-lo" type="number" min="0" max="195" step="5" value="20"></label>
+              <label>Max <input id="range-hi" type="number" min="5" max="200" step="5" value="100"></label>
+              <button id="range-reset" class="text-button">Reset</button>
+            </div>
+            <p id="range-error" class="field-error" role="alert" hidden>Min must be below max, both from 0 to 200.</p>
+          </div>
+          <div class="group">
+            <p class="label" id="look-label">Paint</p>
+            <div class="segmented" role="group" aria-labelledby="look-label" id="looks">
+              <button data-look="original" aria-pressed="true">Original</button>
+              <button data-look="studio" aria-pressed="false">Studio</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <button id="clean-button" class="icon-button clean-toggle" aria-pressed="false" title="Hide controls (H)"><svg class="when-shown" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24M10.73 5.08A10.4 10.4 0 0 1 12 5c7 0 10 7 10 7a13.2 13.2 0 0 1-1.67 2.68M6.61 6.61A13.5 13.5 0 0 0 2 12s3 7 10 7a9.7 9.7 0 0 0 5.39-1.61M2 2l20 20"/></svg><svg class="when-clean" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg><span class="sr-only">Hide controls</span></button>
+
+  <script type="module" src="main.js"></script>
+</body>
+</html>
