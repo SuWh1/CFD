@@ -1,5 +1,8 @@
 .venv/
-build/
+build/*
+!build/app/
+build/app/*/*
+!build/app/*/cfd_*.npz
 __pycache__/
 .pytest_cache/
 .coverage
