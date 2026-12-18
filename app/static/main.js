@@ -1,4 +1,4 @@
-import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity, tuckLines } from './flow.js';
+import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity, shadeLines } from './flow.js';
 import { forceReadout, parseFlow, parseRange, velocityColour } from './flowdata.js';
 import { readPrefs, savePrefs } from './prefs.js';
 import { blendShapes, flowShape, sampleBlend } from './shape.js';
@@ -407,10 +407,10 @@ async function main() {
     if (state.lines) hideSide(state.lines, side);
     const eye = stage.camera.position.toArray();
     if (state.lines && (state.lines.userData.painted || moved(eye, state.eye))) {
-      tuckLines(state.lines, state.live, eye, state.ghost ? [] : state.wheels);
+      shadeLines(state.lines, state.live, eye, state.ghost ? [] : state.wheels);
       state.eye = eye;
     }
-    state.arrows?.update(simTime, side, state.live, airMs * SHUTTER, state.lines.userData.position.array);
+    state.arrows?.update(simTime, side, state.live, airMs * SHUTTER, state.lines.userData.shade);
     if (state.car) spinWheels(state.car, REDUCED_MOTION ? 0 : state.speedKmh / 3.6, dt);
     rollRoad(stage, distance);
     renderFrame(stage, state.car);

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { colourTable } from './flowdata.js';
 import { pointAt, ramp, unitHash } from './shape.js';
-import { tuckLine } from './wheels.js';
+import { shadeLine } from './wheels.js';
 
 const SPACING = 2.0;
 const PERIOD = 20;
@@ -32,7 +32,7 @@ export function buildLines(shape) {
   const position = new THREE.BufferAttribute(new Float32Array(shape.points.length), 3).setUsage(THREE.DynamicDrawUsage);
   const colour = new THREE.BufferAttribute(new Float32Array(shape.speed.length * 4), 4).setUsage(THREE.DynamicDrawUsage);
   const group = new THREE.Group();
-  group.userData = { material, position, colour };
+  group.userData = { material, position, colour, shade: new Float32Array(shape.speed.length).fill(1) };
   for (const side of [-1, 0, 1]) {
     const lines = new THREE.LineSegments(sideGeometry(shape, side, position, colour), material);
     lines.userData.side = side;
@@ -59,11 +59,11 @@ export function paintLines(group, shape, meta, inletMs) {
   group.userData.painted = true;
 }
 
-export function tuckLines(group, shape, eye, wheels) {
-  const { position } = group.userData;
-  position.array.set(shape.points);
-  shape.starts.forEach((start, k) => tuckLine(shape.points, start, shape.counts[k], eye, wheels, position.array));
-  position.needsUpdate = true;
+export function shadeLines(group, shape, eye, wheels) {
+  const { colour, shade } = group.userData;
+  shape.starts.forEach((start, k) => shadeLine(shape.points, start, shape.counts[k], eye, wheels, shade));
+  for (let i = 0; i < shade.length; i++) colour.array[i * 4 + 3] = shape.alpha[i] * shade[i];
+  colour.needsUpdate = true;
   group.userData.painted = false;
 }
 
@@ -117,10 +117,9 @@ export class Arrows {
     this.cutoff = fraction;
   }
 
-  update(simTime, hidden, shape, streak, placed) {
+  update(simTime, hidden, shape, streak, shade) {
     const { m, q, d, x, p, s, c } = this.tmp;
     const { points: pts, time } = shape;
-    const path = { points: placed, time };
     const pos = this.trail.geometry.attributes.position;
     const col = this.trail.geometry.attributes.color;
     this.tracks.forEach((tr, idx) => {
@@ -128,13 +127,13 @@ export class Arrows {
       const tau = (tr.phase + simTime) % PERIOD;
       let alpha = 0;
       if (tau <= total && tr.rank < this.cutoff && (hidden === 0 || tr.side !== hidden)) {
-        const lo = pointAt(path, tr.start, tr.count, tau, this.ring[0]);
+        const lo = pointAt(shape, tr.start, tr.count, tau, this.ring[0]);
         p.fromArray(this.ring[0]);
         d.set(pts[lo * 3 + 3] - pts[lo * 3], pts[lo * 3 + 4] - pts[lo * 3 + 1], pts[lo * 3 + 5] - pts[lo * 3 + 2]).normalize();
         q.setFromUnitVectors(x, d);
         const wake = Math.min(Math.max((this.wakeEnd - p.x) / WAKE_FADE, 0), 1);
-        alpha = Math.min(tau / 0.6, (total - tau) / 0.6, 1) * ramp(shape.left[lo]) * wake * shape.presence[tr.line];
-        for (let i = 1; i <= TRAIL; i++) pointAt(path, tr.start, tr.count, tau - (streak * i) / TRAIL, this.ring[i]);
+        alpha = Math.min(tau / 0.6, (total - tau) / 0.6, 1) * ramp(shape.left[lo]) * wake * shape.presence[tr.line] * shade[lo];
+        for (let i = 1; i <= TRAIL; i++) pointAt(shape, tr.start, tr.count, tau - (streak * i) / TRAIL, this.ring[i]);
       }
       m.compose(p, q, s.setScalar(alpha > 0.02 ? 1 : 0));
       this.heads.setMatrixAt(idx, m);

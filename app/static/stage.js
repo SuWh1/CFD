@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FOV, fitFov, glide, viewOffset } from './framing.js';
-import { BLUR, GHOSTS, SPINNING, beyondRim, roadShift, wheelOf } from './wheels.js';
+import { BLUR, GHOSTS, SPINNING, beyondRim, rideAt, roadShift, wheelOf } from './wheels.js';
 import { indexOf, straighten } from './straighten.js';
 import { RIM_LAYERS, addSpin, renderRims } from './spin.js';
 
@@ -286,6 +286,31 @@ function splitWing(mesh, triangles, pivot) {
   return part;
 }
 
+function moveVertices(mesh, place, ids) {
+  mesh.geometry = mesh.geometry.clone();
+  mesh.geometry.boundingBox = null;
+  mesh.geometry.boundingSphere = null;
+  const position = mesh.geometry.getAttribute('position');
+  const inverse = mesh.matrixWorld.clone().invert();
+  const v = new THREE.Vector3();
+  (ids ?? Array.from({ length: position.count }, (_, i) => i)).forEach((i, k) => {
+    v.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
+    v.fromArray(place([v.x, v.y, v.z], k)).applyMatrix4(inverse);
+    position.setXYZ(i, v.x, v.y, v.z);
+  });
+}
+
+function fitRide(byKey, ride) {
+  ride.parts.forEach(([mesh, prim]) => {
+    const o = byKey.get(`${mesh}:${prim}`);
+    if (o) moveVertices(o, (p) => rideAt(p, ride));
+  });
+  ride.nudges.forEach(([mesh, prim, ids, points]) => {
+    const o = byKey.get(`${mesh}:${prim}`);
+    if (o) moveVertices(o, (_, k) => points[k], ids);
+  });
+}
+
 function splitWheels(mesh, wheels, pivots) {
   const index = indexOf(mesh.geometry);
   const position = mesh.geometry.getAttribute('position');
@@ -390,6 +415,7 @@ export async function loadCar(info, signal) {
     if (key) byKey.set(key, o);
     meshes.push(o);
   });
+  if (info.ride) fitRide(byKey, info.ride);
   info.wing.triangles.forEach(([mesh, prim, tris]) => {
     const o = byKey.get(`${mesh}:${prim}`);
     if (o) meshes.push(splitWing(o, tris, pivot));

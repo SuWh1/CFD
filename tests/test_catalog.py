@@ -76,11 +76,54 @@ def test_should_sort_material_names_into_studio_materials():
 def test_should_give_the_app_a_matrix_that_places_the_raw_model_like_the_parts(car):
     payload = catalog.app_payload(car)
     m = np.array(payload["matrix"]).reshape(4, 4)
-    raw = read_glb(catalog.CARS[car].model)
-    placed = np.concatenate([p.verts for p in raw]) @ m[:3, :3].T + m[:3, 3]
-    v = verts(catalog.parts(car))
-    np.testing.assert_allclose(placed.min(0), v.min(0), atol=1e-6)
+    ride = payload["ride"]
+    moving = {tuple(k) for k in ride["parts"]} if ride else set()
+    placed = [p.verts @ m[:3, :3].T + m[:3, 3] for p in read_glb(catalog.CARS[car].model)]
+    placed = [catalog.ride_point(v, ride) if (p.mesh, p.index) in moving else v
+              for p, v in zip(read_glb(catalog.CARS[car].model), placed)]
+    for mesh, index, ids, points in ride["nudges"] if ride else []:
+        k = next(i for i, p in enumerate(read_glb(catalog.CARS[car].model)) if (p.mesh, p.index) == (mesh, index))
+        placed[k][ids] = points
+    np.testing.assert_allclose(np.concatenate(placed).min(0), verts(catalog.parts(car)).min(0), atol=1e-6)
     assert sum(len(t) for _, _, t in payload["wing"]["triangles"]) > 50
+
+
+PORSCHE = "porsche-992-gt3rs"
+
+
+def test_should_stand_the_porsche_on_its_real_tyres():
+    front, _, rear, _ = catalog.wheels(PORSCHE)
+    assert front.radius == pytest.approx(0.3504, abs=0.002)
+    assert rear.radius == pytest.approx(0.3672, abs=0.002)
+    assert all(w.z - w.radius == pytest.approx(0.0, abs=0.002) for w in catalog.wheels(PORSCHE))
+
+
+def body_verts(car):
+    return verts([p for p in catalog.parts(car) if p.material not in ("tire", "rim", "disc", "caliper")])
+
+
+def test_should_set_the_porsche_floor_to_its_real_ground_clearance():
+    front, _, rear, _ = catalog.wheels(PORSCHE)
+    v = body_verts(PORSCHE)
+    between = v[(v[:, 0] > front.x + front.radius) & (v[:, 0] < rear.x - rear.radius)]
+    assert between[:, 2].min() == pytest.approx(0.100, abs=0.003)
+
+
+def test_should_keep_the_porsche_tyres_clear_of_the_body():
+    v = body_verts(PORSCHE)
+    for w in catalog.wheels(PORSCHE):
+        tread = (v[:, 1] > w.y0) & (v[:, 1] < w.y1)
+        r = np.hypot(v[:, 0] - w.x, v[:, 2] - w.z)
+        assert not np.any(tread & (r > w.tyre) & (r < w.radius)), f"body inside the tyre at x {w.x:.2f}, y {w.y0:.2f}"
+
+
+def test_should_move_wheel_points_with_their_own_corner():
+    ride = {"drop": 0.1, "parts": [], "corners": [
+        {"from": [1.0, -0.8, 0.3], "to": [1.0, -0.8, 0.35], "scale": 0.9},
+        {"from": [3.5, -0.8, 0.3], "to": [3.5, -0.8, 0.37], "scale": 0.95},
+    ]}
+    out = catalog.ride_point(np.array([[1.0, -0.8, -0.1], [3.6, -0.7, 0.3]]), ride)
+    np.testing.assert_allclose(out, [[1.0, -0.8, 0.35 - 0.9 * 0.4], [3.5 + 0.095, -0.8 + 0.095, 0.37]])
 
 
 def rear_wing_kg_at_200(car):

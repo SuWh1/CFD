@@ -4,7 +4,7 @@ Car frame: nose at x = 0, tail toward +x, ground at z = 0, centred on y = 0, in 
 """
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from functools import cache
 from pathlib import Path
 
@@ -35,6 +35,15 @@ def by_material_name(path: tuple[str, ...], material: str) -> str:
 
 
 @dataclass(frozen=True)
+class Ride:
+    """The real car's tyre radii and ground clearance (m), for a model built with other ones."""
+
+    front_tyre: float
+    rear_tyre: float
+    clearance: float
+
+
+@dataclass(frozen=True)
 class CarSpec:
     id: str
     name: str
@@ -43,6 +52,7 @@ class CarSpec:
     wing_box: tuple[tuple[float, float], tuple[float, float]]
     classify: Callable[[tuple[str, ...], str], str] = by_material_name
     wing_lift: float = 1.0
+    ride: Ride | None = None
 
     @property
     def model(self) -> Path:
@@ -53,7 +63,9 @@ CARS = {
     spec.id: spec
     for spec in (
         # wing_lift sets each rear wing's circulation from published downforce, see ASSETS.md "Downforce"
-        CarSpec("porsche-992-gt3rs", "Porsche 911 GT3 RS", "992", 1.0, ((4.0, 4.56), (1.19, 1.42)), porsche_992_gt3rs.classify),
+        # 275/35 ZR20 and 335/30 ZR21 tyres, 100 mm ground clearance: Porsche's GT3 RS data
+        CarSpec("porsche-992-gt3rs", "Porsche 911 GT3 RS", "992", 1.0, ((4.0, 4.56), (1.19, 1.42)), porsche_992_gt3rs.classify,
+                ride=Ride(front_tyre=0.3504, rear_tyre=0.3672, clearance=0.100)),
         CarSpec("amg-gt3-2020", "Mercedes-AMG GT3", "2020", 100.0, ((4.15, 4.80), (1.06, 1.35)), wing_lift=1.34),
         CarSpec("amg-gt-black-series-2021", "AMG GT Black Series", "2021", 100.0, ((3.98, 4.65), (1.05, 1.33)), wing_lift=1.34),
         CarSpec("mercedes-w17-2026", "Mercedes W17", "F1 2026", 1.0, ((4.82, 5.45), (0.80, 1.10)), wing_lift=2.9),
@@ -68,7 +80,7 @@ def spec_of(car: str) -> CarSpec:
 
 
 @cache
-def _placed(car: str) -> tuple[np.ndarray, tuple[Primitive, ...]]:
+def _model(car: str) -> tuple[np.ndarray, tuple[Primitive, ...]]:
     """glTF-to-car-frame matrix (glTF is y-up with the nose toward +z) and the primitives moved by it."""
     spec = spec_of(car)
     raw = read_glb(spec.model)
@@ -86,8 +98,105 @@ def _placed(car: str) -> tuple[np.ndarray, tuple[Primitive, ...]]:
     return matrix, moved
 
 
+WHEEL_PARTS = ("tire", "rim", "disc", "caliper")
+WHEEL_SHARE = 0.9
+WHEEL_MARGIN = 0.05
+TYRE_GAP = 0.01
+
+
+def _inside_wheels(v: np.ndarray, wheels) -> np.ndarray:
+    inside = np.zeros(len(v), bool)
+    for w in wheels:
+        inside |= ((v[:, 1] > min(w.y0, w.y1) - WHEEL_MARGIN) & (v[:, 1] < max(w.y0, w.y1) + WHEEL_MARGIN)
+                   & (np.hypot(v[:, 0] - w.x, v[:, 2] - w.z) < w.radius))
+    return inside
+
+
+@cache
+def ride_plan(car: str) -> dict | None:
+    """How the app and the solver set the model on the real car's tyres and ride height.
+
+    The body drops by `drop`; each wheel-borne point follows its nearest corner: to + scale * (point - from).
+    Body points the resized tyres would cut, such as arch linings, move to `nudges` [mesh, index, ids, points].
+    """
+    spec = spec_of(car)
+    if spec.ride is None:
+        return None
+    _, prims = _model(car)
+    classes = [spec.classify(p.path, p.material) for p in prims]
+    old = find_wheels([Part(p.path[-1], _compact(p.verts, p.faces), c) for p, c in zip(prims, classes) if c in SPINNING])
+    moving = [c in WHEEL_PARTS or _inside_wheels(p.verts, old).mean() >= WHEEL_SHARE for p, c in zip(prims, classes)]
+    body = np.concatenate([p.verts for p, m in zip(prims, moving) if not m])
+    front, rear = min(old, key=lambda w: w.x), max(old, key=lambda w: w.x)
+    between = body[(body[:, 0] > front.x + front.radius) & (body[:, 0] < rear.x - rear.radius)]
+    drop = float(between[:, 2].min() - spec.ride.clearance)
+    mid = (front.x + rear.x) / 2
+
+    def corner(w: Wheel) -> dict:
+        radius = spec.ride.front_tyre if w.x < mid else spec.ride.rear_tyre
+        y = (w.y0 + w.y1) / 2
+        return {"from": [w.x, y, w.z - drop], "to": [w.x, y, radius], "scale": radius / w.radius}
+
+    corners = [corner(w) for w in old]
+    nudges = [n for p, m in zip(prims, moving) if not m for n in _nudge(p, drop, old, corners)]
+    return {"drop": drop, "corners": corners, "nudges": nudges,
+            "parts": [[p.mesh, p.index] for p, m in zip(prims, moving) if m]}
+
+
+def _nudge(prim: Primitive, drop: float, old, corners: list[dict]) -> list[list]:
+    v = prim.verts - [0.0, 0.0, drop]
+    out, hit = v.copy(), np.zeros(len(v), bool)
+    for w, c in zip(old, corners):
+        cx, cy, radius = c["to"]
+        d = np.hypot(v[:, 0] - cx, v[:, 2] - radius)
+        clear = np.hypot(prim.verts[:, 0] - w.x, prim.verts[:, 2] - w.z) >= w.radius
+        cut = clear & (np.abs(v[:, 1] - cy) < c["scale"] * abs(w.y1 - w.y0) / 2) & (d < radius + TYRE_GAP)
+        push = (radius + TYRE_GAP) / np.maximum(d[cut], 1e-9)
+        out[cut, 0] = cx + (v[cut, 0] - cx) * push
+        out[cut, 2] = radius + (v[cut, 2] - radius) * push
+        hit |= cut
+    return [[prim.mesh, prim.index, np.flatnonzero(hit).tolist(), out[hit].tolist()]] if hit.any() else []
+
+
+def ride_point(verts: np.ndarray, plan: dict) -> np.ndarray:
+    """Wheel-borne points, given after the body drop, moved to their resized wheel."""
+    origin = np.array([c["from"] for c in plan["corners"]])
+    to = np.array([c["to"] for c in plan["corners"]])
+    scale = np.array([c["scale"] for c in plan["corners"]])
+    near = np.argmin(((verts[:, None, :] - origin[None]) ** 2).sum(-1), axis=1)
+    return to[near] + scale[near, None] * (verts - origin[near])
+
+
+@cache
+def _placed(car: str) -> tuple[np.ndarray, tuple[Primitive, ...]]:
+    """The model in the car frame, on the real car's tyres and ride height when they are known."""
+    matrix, prims = _model(car)
+    plan = ride_plan(car)
+    if plan is None:
+        return matrix, prims
+    matrix = matrix.copy()
+    matrix[2, 3] -= plan["drop"]
+    moving = {tuple(k) for k in plan["parts"]}
+    nudged = {(mesh, index): (ids, points) for mesh, index, ids, points in plan["nudges"]}
+    drop = np.array([0.0, 0.0, plan["drop"]])
+
+    def placed(p: Primitive) -> Primitive:
+        v = p.verts - drop
+        if (p.mesh, p.index) in moving:
+            return replace(p, verts=ride_point(v, plan))
+        if (p.mesh, p.index) in nudged:
+            ids, points = nudged[(p.mesh, p.index)]
+            v[ids] = points
+        return replace(p, verts=v)
+
+    return matrix, tuple(placed(p) for p in prims)
+
+
 def _wing_mask(car: str, prim: Primitive) -> np.ndarray:
     (x0, x1), (z0, z1) = spec_of(car).wing_box
+    plan = ride_plan(car)
+    if plan:
+        z0, z1 = z0 - plan["drop"], z1 - plan["drop"]
     tri = prim.verts[prim.faces]
     return np.all((tri[..., 0] >= x0) & (tri[..., 0] <= x1) & (tri[..., 2] >= z0) & (tri[..., 2] <= z1), axis=1)
 
@@ -235,4 +344,5 @@ def app_payload(car: str) -> dict:
         "wing": {"pivot": wing_pivot(car), "triangles": [w for w in wing if w[2]]},
         "lift": {name: lift_area(car, name) for name in VARIANTS},
         "wheels": [asdict(w) for w in wheels(car)],
+        "ride": ride_plan(car),
     }

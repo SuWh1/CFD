@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  BLUR, FULL_TURN, GHOSTS, beyondRim, roadShift, MAX_POSES, posesFor, rimMotion, spinWheels, travel, tuckLine, wheelOf,
+  BLUR, FULL_TURN, GHOSTS, beyondRim, roadShift, MAX_POSES, posesFor, rideAt, rimMotion, shadeLine, spinWheels, travel, wheelOf,
 } from '../../app/static/wheels.js';
 
 const WHEELS = [
@@ -163,74 +163,57 @@ test('should show the wheel sharp, unblurred and still when the air is still', (
   car.wheels[0].blurs.forEach((b) => assert.ok(b.parts.every((p) => p.visible) && b.ghosts.every((g) => !g.visible)));
 });
 
-const tucked = (point, eye) => {
-  const out = Float32Array.from(point);
-  tuckLine(Float32Array.from(point), 0, 1, eye, WHEELS, out);
-  return { moved: out.some((v, i) => v !== Math.fround(point[i])), out: [...out] };
+const shadeAlong = (y, eye) => {
+  const xs = Array.from({ length: 81 }, (_, i) => -1 + i * 0.05);
+  const out = new Float32Array(xs.length);
+  shadeLine(Float32Array.from(xs.flatMap((x) => [x, y, 0.35])), 0, xs.length, eye, WHEELS, out);
+  return (x) => out[Math.round((x + 1) / 0.05)];
 };
-const onRay = (eye, a, b) => {
-  const u = a.map((v, i) => v - eye[i]);
-  const w = b.map((v, i) => v - eye[i]);
-  const cross = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
-  return Math.hypot(...cross) / (Math.hypot(...u) * Math.hypot(...w)) < 1e-5 && u[0] * w[0] + u[1] * w[1] + u[2] * w[2] > 0;
-};
-const inWheel = ([x, y, z], w) => Math.hypot(x - w.x, z - w.z) < w.radius && y > Math.min(w.y0, w.y1) && y < Math.max(w.y0, w.y1);
-const behindWheel = (eye, point, w) => !inWheel(point, w)
-  && Array.from({ length: 99 }, (_, i) => eye.map((e, j) => e + ((point[j] - e) * (i + 1)) / 100)).some((p) => inWheel(p, w));
-const tuckedBehind = (point, eye, w) => {
-  const { moved, out } = tucked(point, eye);
-  return moved && onRay(eye, point, out) && behindWheel(eye, out, w);
-};
+const SIDE_EYE = [1.0, -6, 0.35];
 
-test('should tuck a line point skimming just outside a wheel face behind the wheel, on the same line of sight', () => {
-  assert.ok(tuckedBehind([1.05, -1.05, 0.4], [-2, -5, 1.2], WHEELS[0]));
+test('should hide a line where a wheel stands between it and the camera', () => {
+  const shade = shadeAlong(-0.4, SIDE_EYE);
+  assert.equal(shade(1.0), 0);
+  assert.equal(shade(-0.9), 1);
 });
 
-test('should tuck points beside the right wheels the same way when the camera is on the right', () => {
-  assert.ok(tuckedBehind([1.0, 1.0, 0.3], [0, 5, 1], WHEELS[1]));
+test('should fade a hidden line out before the tyre edge instead of cutting it there', () => {
+  const shade = shadeAlong(-0.4, SIDE_EYE);
+  assert.ok(shade(0.6) < 0.5, `edge shade ${shade(0.6)}`);
+  for (let x = 0.0; x < 0.6; x += 0.05) assert.ok(shade(x) >= shade(x + 0.05), `fading at ${x.toFixed(2)}`);
+  assert.ok(shade(1.5) < 1 && shade(1.8) === 1);
 });
 
-test('should tuck a line point just ahead of the tread when the camera looks at the tread', () => {
-  assert.ok(tuckedBehind([0.55, -0.8, 0.35], [-3, -0.8, 0.35], WHEELS[0]));
-  assert.ok(tuckedBehind([1.0, -0.8, 0.8], [1.0, -0.8, 9], WHEELS[0]));
+test('should keep a line that passes clear in front of a wheel fully visible', () => {
+  const shade = shadeAlong(-1.3, SIDE_EYE);
+  for (let x = -1; x <= 3; x += 0.05) assert.equal(shade(x), 1);
 });
 
-test('should tuck a line point inside the wheel dish behind the wheel', () => {
-  assert.ok(tuckedBehind([1.0, -0.9, 0.35], [-2, -5, 1.2], WHEELS[0]));
+test('should hide a line that skims the tyre so it never looks painted on it', () => {
+  assert.equal(shadeAlong(-0.97, SIDE_EYE)(1.0), 0);
 });
 
-test('should leave line points alone when they are well clear of a wheel or beside it rather than in front', () => {
-  assert.equal(tucked([1.0, -1.35, 0.4], [-2, -5, 1.2]).moved, false);
-  assert.equal(tucked([1.5, -1.0, 0.4], [-2, -5, 1.2]).moved, false);
-  assert.equal(tucked([2.2, -1.0, 0.4], [-2, -5, 1.2]).moved, false);
+test('should leave every line visible when there are no wheels to hide it', () => {
+  const out = new Float32Array(3);
+  shadeLine(Float32Array.from([1, -0.4, 0.35, 1.05, -0.4, 0.35, 1.1, -0.4, 0.35]), 0, 3, SIDE_EYE, [], out);
+  assert.deepEqual([...out], [1, 1, 1]);
 });
 
-test('should leave line points alone when the wheel already stands between them and the camera', () => {
-  assert.equal(tucked([1.0, -1.0, 0.4], [1, 5, 1]).moved, false);
-  assert.equal(tucked([1.0, -1.0, 0.4], [1.0, -1.0, 9]).moved, false);
-});
-
-const sweep = (eye, yAt) => {
-  const xs = Array.from({ length: 29 }, (_, i) => 0.3 + i * 0.05);
-  const src = Float32Array.from(xs.flatMap((x) => [x, yAt(x), 0.35]));
-  const out = Float32Array.from(src);
-  tuckLine(src, 0, xs.length, eye, WHEELS, out);
-  const point = (a, k) => [a[k * 3], a[k * 3 + 1], a[k * 3 + 2]];
-  const ahead = (k) => Array.from({ length: 200 }, (_, i) => point(src, k).map((v, j) => v + ((v - eye[j]) * (i + 1)) / 100)).some((q) => inWheel(q, WHEELS[0]));
-  return xs.map((_, k) => ({ ahead: ahead(k), moved: point(out, k).some((v, j) => v !== src[k * 3 + j]), behind: behindWheel(eye, point(out, k), WHEELS[0]) }));
+const RIDE = {
+  drop: 0.1,
+  parts: [],
+  corners: [
+    { from: [1.0, -0.8, 0.3], to: [1.0, -0.8, 0.35], scale: 0.9 },
+    { from: [3.5, -0.8, 0.3], to: [3.5, -0.8, 0.37], scale: 0.95 },
+  ],
 };
 
-test('should hide the whole stretch of a line in front of a wheel once any of it comes close, so it never ends mid-tyre', () => {
-  const run = sweep([1.0, -6, 0.35], (x) => -1.5 + (x - 0.3) * 0.32);
-  assert.ok(run.some((p) => p.ahead));
-  run.forEach((p, k) => {
-    assert.equal(p.moved, p.ahead, `point ${k}`);
-    if (p.moved) assert.ok(p.behind, `point ${k} lands behind the wheel`);
-  });
+test('should move a wheel point with its own corner, like the server does', () => {
+  const a = rideAt([1.0, -0.8, -0.1], RIDE);
+  const b = rideAt([3.6, -0.7, 0.3], RIDE);
+  [[1.0, -0.8, 0.35 - 0.9 * 0.4], [3.5 + 0.095, -0.8 + 0.095, 0.37]].flat().forEach((v, i) => near([...a, ...b][i], v));
 });
 
-test('should keep a line whole when it passes well clear in front of a wheel', () => {
-  const run = sweep([1.0, -6, 0.35], () => -1.4);
-  assert.ok(run.some((p) => p.ahead));
-  assert.ok(run.every((p) => !p.moved));
+test('should stand the bottom of a resized tyre on the road', () => {
+  near(rideAt([1.0, -0.8, 0.3 - 0.35 / 0.9], RIDE)[2], 0);
 });
