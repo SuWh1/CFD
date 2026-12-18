@@ -161,7 +161,15 @@ function placeCar(stage, car) {
   goTo(stage, state.view);
   $('#car-name').textContent = car.info.name;
   $('#car-tag').textContent = car.info.tag;
+  showCredit(car.info.credit);
   document.title = `Virtual Wind Tunnel · ${car.info.name}`;
+}
+
+function showCredit(credit) {
+  $('.credit').hidden = !credit;
+  if (!credit) return;
+  $('#credit').textContent = `${credit.author} · ${credit.licence.replaceAll(' ', '\u00a0')}`;
+  $('#credit').href = credit.url;
 }
 
 function pressOnly(group, value, key) {

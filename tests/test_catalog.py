@@ -188,3 +188,11 @@ def test_should_find_four_wheels_standing_on_the_ground_on_every_car(car):
     assert all(0.3 < w.radius < 0.45 and w.z - w.radius < 0.03 for w in found)
     assert found[0].x == pytest.approx(found[1].x) and found[2].x - found[0].x > 2.2
     assert catalog.app_payload(car)["wheels"] == [asdict(w) for w in found]
+
+
+def test_should_credit_every_model_as_assets_md_does():
+    rows = (catalog.ROOT / "ASSETS.md").read_text().splitlines()
+    for car in catalog.CARS:
+        row = next(r for r in rows if f"reference/{car}/model.glb" in r)
+        credit = catalog.app_payload(car)["credit"]
+        assert credit["author"] in row and credit["licence"] in row and credit["url"] in row

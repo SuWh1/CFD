@@ -86,6 +86,11 @@ def flow_blob(car: str, name: str) -> bytes:
     return pack_lines(data["points"], data["speed"], data["counts"], {"source": "estimate", "lift_area": catalog.lift_area(car, name)})
 
 
+def meta_json() -> dict:
+    cars = [{"id": c.id, "name": c.name, "tag": c.tag} for c in catalog.CARS.values()]
+    return {"cars": cars, "velocity": VELOCITY_RANGE, "stops": SPEED_STOPS, "variants": VARIANTS}
+
+
 @functools.cache
 def car_json(car: str) -> dict:
     return catalog.app_payload(car)
@@ -122,8 +127,7 @@ class Handler(SimpleHTTPRequestHandler):
         query = parse_qs(url.query)
         try:
             if url.path == "/api/meta":
-                cars = [{"id": c.id, "name": c.name, "tag": c.tag} for c in catalog.CARS.values()]
-                return self._send_json({"cars": cars, "velocity": VELOCITY_RANGE, "stops": SPEED_STOPS, "variants": VARIANTS})
+                return self._send_json(meta_json())
             if url.path == "/api/car":
                 return self._send_json(car_json(parse_car(query)))
             if url.path == "/api/flow":

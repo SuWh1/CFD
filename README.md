@@ -3,8 +3,34 @@
 Real car models in a virtual wind tunnel: the air is solved around each car and drawn as
 speed-coloured streamlines with moving arrows.
 
+**Live:** https://cfd-wind-tunnel.vercel.app (the first visit downloads the car model, 14 to 30 MB)
+
+<p align="center"><img src="docs/screenshots/porsche-34.jpg" alt="Porsche 911 GT3 RS in the wind tunnel, three-quarter view with CFD streamlines"></p>
+<p align="center">
+  <img src="docs/screenshots/w17-34.jpg" width="49%" alt="Mercedes W17 2026 F1 car with streamlines">
+  <img src="docs/screenshots/amg-gt3-34.jpg" width="49%" alt="Mercedes-AMG GT3 with streamlines">
+</p>
+<p align="center">
+  <img src="docs/screenshots/black-series-side.jpg" width="49%" alt="AMG GT Black Series side view">
+  <img src="docs/screenshots/amg-gt3-rear.jpg" width="49%" alt="Mercedes-AMG GT3 wake seen from behind">
+</p>
+<p align="center">
+  <img src="docs/screenshots/black-series-top.jpg" width="49%" alt="AMG GT Black Series from above">
+  <img src="docs/screenshots/w17-wheel.jpg" width="49%" alt="W17 rear wheel with motion blur at 300 km/h">
+</p>
+
+Car models: Porsche GT3 RS by Black Snow (CC BY 4.0), AMG GT3 and AMG GT Black Series by Ddiaz Design
+(CC BY-NC-SA 4.0), Mercedes W17 by Dave Love (CC BY 4.0). Details in [ASSETS.md](ASSETS.md).
+
 ```sh
 .venv/bin/python -m app.server     # then open http://127.0.0.1:8765
+```
+
+To publish, export a static copy and deploy it from that folder (Vercel CLI, linked once with `vercel link`):
+
+```sh
+.venv/bin/python -m app.export build/site
+cd build/site && npx vercel deploy --prod
 ```
 
 Click the car name to pick a car (Porsche 911 GT3 RS, Mercedes-AMG GT3, AMG GT Black Series,

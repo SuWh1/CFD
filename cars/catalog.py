@@ -44,6 +44,13 @@ class Ride:
 
 
 @dataclass(frozen=True)
+class Credit:
+    author: str
+    licence: str
+    url: str
+
+
+@dataclass(frozen=True)
 class CarSpec:
     id: str
     name: str
@@ -53,6 +60,7 @@ class CarSpec:
     classify: Callable[[tuple[str, ...], str], str] = by_material_name
     wing_lift: float = 1.0
     ride: Ride | None = None
+    credit: Credit | None = None
 
     @property
     def model(self) -> Path:
@@ -65,10 +73,14 @@ CARS = {
         # wing_lift sets each rear wing's circulation from published downforce, see ASSETS.md "Downforce"
         # 275/35 ZR20 and 335/30 ZR21 tyres, 100 mm ground clearance: Porsche's GT3 RS data
         CarSpec("porsche-992-gt3rs", "Porsche 911 GT3 RS", "992", 1.0, ((4.0, 4.56), (1.19, 1.42)), porsche_992_gt3rs.classify,
-                ride=Ride(front_tyre=0.3504, rear_tyre=0.3672, clearance=0.100)),
-        CarSpec("amg-gt3-2020", "Mercedes-AMG GT3", "2020", 100.0, ((4.15, 4.80), (1.06, 1.35)), wing_lift=1.34),
-        CarSpec("amg-gt-black-series-2021", "AMG GT Black Series", "2021", 100.0, ((3.98, 4.65), (1.05, 1.33)), wing_lift=1.34),
-        CarSpec("mercedes-w17-2026", "Mercedes W17", "F1 2026", 1.0, ((4.82, 5.45), (0.80, 1.10)), wing_lift=2.9),
+                ride=Ride(front_tyre=0.3504, rear_tyre=0.3672, clearance=0.100),
+                credit=Credit("Black Snow", "CC BY 4.0", "https://sketchfab.com/3d-models/porsche-gt3-rs-e738eae819c34d19a31dd066c45e0f3d")),
+        CarSpec("amg-gt3-2020", "Mercedes-AMG GT3", "2020", 100.0, ((4.15, 4.80), (1.06, 1.35)), wing_lift=1.34,
+                credit=Credit("Ddiaz Design", "CC BY-NC-SA 4.0", "https://sketchfab.com/3d-models/2020-mercedes-benz-amg-gt3-758daf8084624e8faefa509e845607bd")),
+        CarSpec("amg-gt-black-series-2021", "AMG GT Black Series", "2021", 100.0, ((3.98, 4.65), (1.05, 1.33)), wing_lift=1.34,
+                credit=Credit("Ddiaz Design", "CC BY-NC-SA 4.0", "https://sketchfab.com/3d-models/2021-mercedes-benz-amg-gt-black-series-df992f65277e4865a2531408a6f7c096")),
+        CarSpec("mercedes-w17-2026", "Mercedes W17", "F1 2026", 1.0, ((4.82, 5.45), (0.80, 1.10)), wing_lift=2.9,
+                credit=Credit("Dave Love", "CC BY 4.0", "https://sketchfab.com/3d-models/2026-mercedes-w17-b806f1e70aa343219e7158169549b97b")),
     )
 }
 
@@ -345,4 +357,5 @@ def app_payload(car: str) -> dict:
         "lift": {name: lift_area(car, name) for name in VARIANTS},
         "wheels": [asdict(w) for w in wheels(car)],
         "ride": ride_plan(car),
+        "credit": asdict(spec.credit) if spec.credit else None,
     }
