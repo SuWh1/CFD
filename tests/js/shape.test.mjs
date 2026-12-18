@@ -99,3 +99,19 @@ test('should hold a point at the ends of its line instead of running off it', ()
   pointAt(line, 0, 3, 9, out);
   assert.deepEqual(out, [3, 0, 0]);
 });
+
+test('should fade a line out over its last stretch, so a line that dies in slow air beside a tyre dissolves instead of stopping on it', () => {
+  const alpha = [...flowShape(flowOf([straight(0, 3.04)]), TAIL, 0.05).alpha];
+  const n = alpha.length;
+  assert.ok(alpha[n - 1] < 0.02, `ends at ${alpha[n - 1]}`);
+  assert.ok(alpha[n - 4] < alpha[n - 10] && alpha[n - 10] < alpha[n - 20]);
+  assert.ok(alpha[Math.round(n / 2)] > 0.6);
+});
+
+test('should keep how far each point is from its line end through a wing change, so arrows fade where the new shorter line ends', () => {
+  const from = flowShape(flowOf([straight(0, 3)]), TAIL, 0.05);
+  const to = flowShape(flowOf([straight(0, 2)]), TAIL, 0.05);
+  const after = sampleBlend(blendShapes(from, to), 1);
+  assert.ok(Math.abs(after.left[20] - 1) < 1e-5, `${after.left[20]}`);
+  assert.ok(after.left[40] < 1e-5 && after.left[50] === 0);
+});

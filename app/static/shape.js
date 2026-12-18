@@ -1,8 +1,9 @@
 const STEP = 0.05;
+const RAMP = 0.8;
 const LINE_ALPHA = 0.92;
 const SIDE_Y = 0.25;
 const SLOWEST = 0.05;
-const FIELDS = ['points', 'speed', 'time', 'alpha', 'presence'];
+const FIELDS = ['points', 'speed', 'time', 'alpha', 'left', 'presence'];
 
 export function unitHash(text) {
   let h = 2166136261;
@@ -10,17 +11,25 @@ export function unitHash(text) {
   return (h >>> 0) / 4294967296;
 }
 
-function fadeAt(dist, x, tail) {
-  const grow = Math.pow(Math.min(dist / 0.8, 1), 1.5);
+export function ramp(dist) {
+  return Math.pow(Math.min(Math.max(dist, 0) / RAMP, 1), 1.5);
+}
+
+function fadeAt(dist, left, x, tail) {
   const die = Math.min(Math.max((tail - x) / 2, 0), 1);
-  return grow * die;
+  return ramp(dist) * ramp(left) * die;
 }
 
 function resampleLine(flow, start, count, step, tail) {
   const { points, speed } = flow;
   const key = `${points[start * 3 + 1]},${points[start * 3 + 2]}`;
   const glow = 0.75 + 0.25 * unitHash(`${key}:glow`);
-  const line = { key, points: [], speed: [], time: [], alpha: [] };
+  const line = { key, points: [], speed: [], time: [], alpha: [], left: [] };
+  let length = 0;
+  for (let i = start; i < start + count - 1; i++) {
+    const a = i * 3;
+    length += Math.hypot(points[a + 3] - points[a], points[a + 4] - points[a + 1], points[a + 5] - points[a + 2]);
+  }
   let travelled = 0;
   let n = 0;
   for (let i = start; i < start + count - 1; i++) {
@@ -34,7 +43,8 @@ function resampleLine(flow, start, count, step, tail) {
       line.time.push(n ? line.time[n - 1] + step / Math.max(0.5 * (v + prev), SLOWEST) : 0);
       line.points.push(...p);
       line.speed.push(v);
-      line.alpha.push(glow * fadeAt(n * step, p[0], tail) * LINE_ALPHA);
+      line.left.push(Math.max(length - n * step, 0));
+      line.alpha.push(glow * fadeAt(n * step, line.left[n], p[0], tail) * LINE_ALPHA);
     }
     travelled += seg;
   }
@@ -56,6 +66,7 @@ function emptyShape(keys, counts, side) {
     speed: new Float32Array(total),
     time: new Float32Array(total),
     alpha: new Float32Array(total),
+    left: new Float32Array(total),
     presence: new Float32Array(counts.length),
   };
 }
@@ -74,6 +85,7 @@ export function flowShape(flow, tail, step = STEP) {
     shape.speed.set(line.speed, s);
     shape.time.set(line.time, s);
     shape.alpha.set(line.alpha, s);
+    shape.left.set(line.left, s);
     shape.presence[k] = 1;
   });
   return shape;
@@ -88,6 +100,7 @@ function copyLine(target, u, src, k, present) {
     target.speed[i] = src.speed[j];
     target.time[i] = src.time[j];
     target.alpha[i] = present && s <= last ? src.alpha[j] : 0;
+    target.left[i] = s <= last ? src.left[j] : 0;
   }
   target.presence[u] = present ? src.presence[k] : 0;
 }

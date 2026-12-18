@@ -1,10 +1,10 @@
-import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity } from './flow.js';
+import { Arrows, buildLines, cameraSide, hideSide, paintLines, setDensity, tuckLines } from './flow.js';
 import { forceReadout, parseFlow, parseRange, velocityColour } from './flowdata.js';
 import { readPrefs, savePrefs } from './prefs.js';
 import { blendShapes, flowShape, sampleBlend } from './shape.js';
 import { SHUTTER, spinWheels, travel } from './wheels.js';
 import {
-  applyLook, createStage, disposeCar, fitShadow, goTo, loadCar, okJson, poseWing, prepareCar, rollRoad, viewsFor,
+  applyLook, createStage, disposeCar, fitShadow, goTo, loadCar, okJson, poseWing, prepareCar, renderFrame, rollRoad, viewsFor,
 } from './stage.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -16,7 +16,7 @@ const MORPH_MS = REDUCED_MOTION ? 0 : 1100;
 const state = {
   ticket: 0, abort: null, car: null, carId: null, wing: 'gt3rs', want: { car: null, wing: 'gt3rs' }, speedKmh: 200, liftArea: 0, dragArea: 0, source: 'estimate',
   view: 'hero', lines: null, arrows: null, blend: null, live: null, morph: null, wingDeg: 0, showLines: true, showArrows: true, ghost: false, nearSide: true, look: 'original',
-  density: 0.5, lineOpacity: 1, dim: 1, arrowSpeed: 1, range: [20, 100], recolourPending: false,
+  density: 0.5, lineOpacity: 1, dim: 1, arrowSpeed: 1, range: [20, 100], recolourPending: false, wheels: [], eye: null,
 };
 
 function browserStorage() {
@@ -152,6 +152,8 @@ function placeCar(stage, car) {
   if (state.car) disposeCar(state.car);
   state.car = car;
   state.carId = car.info.id;
+  state.wheels = car.info.wheels;
+  state.eye = null;
   stage.scene.add(car.holder);
   applyLook(stage, car, state.look, state.ghost);
   stage.views = viewsFor(car.info.dims[0]);
@@ -285,7 +287,7 @@ function wireDock(stage, meta) {
 const TOGGLES = {
   lines: (stage, on) => { state.showLines = on; if (state.lines) state.lines.visible = on; },
   arrows: (stage, on) => { state.showArrows = on; if (state.arrows) state.arrows.mesh.visible = on; },
-  ghost: (stage, on) => { state.ghost = on; if (state.car) applyLook(stage, state.car, state.look, on); },
+  ghost: (stage, on) => { state.ghost = on; state.eye = null; if (state.car) applyLook(stage, state.car, state.look, on); },
   nearside: (stage, on) => { state.nearSide = on; },
   readout: (stage, on) => { $('.readout').hidden = !on; },
   legend: (stage, on) => { $('.colorbar').hidden = !on; },
@@ -380,6 +382,10 @@ function applyPrefs(stage, saved) {
   });
 }
 
+function moved(eye, last) {
+  return !last || eye.some((v, i) => Math.abs(v - last[i]) > 1e-4);
+}
+
 async function main() {
   const stage = createStage($('#view'));
   let last = performance.now();
@@ -399,10 +405,15 @@ async function main() {
     const side = state.nearSide ? cameraSide(stage.camera) : 0;
     if (state.morph) stepMorph(meta, now);
     if (state.lines) hideSide(state.lines, side);
-    state.arrows?.update(simTime, side, state.live, airMs * SHUTTER);
-    if (state.car) spinWheels(state.car, REDUCED_MOTION ? 0 : state.speedKmh / 3.6);
+    const eye = stage.camera.position.toArray();
+    if (state.lines && (state.lines.userData.painted || moved(eye, state.eye))) {
+      tuckLines(state.lines, state.live, eye, state.ghost ? [] : state.wheels);
+      state.eye = eye;
+    }
+    state.arrows?.update(simTime, side, state.live, airMs * SHUTTER, state.lines.userData.position.array);
+    if (state.car) spinWheels(state.car, REDUCED_MOTION ? 0 : state.speedKmh / 3.6, dt);
     rollRoad(stage, distance);
-    stage.renderer.render(stage.scene, stage.camera);
+    renderFrame(stage, state.car);
   });
   let meta;
   try {

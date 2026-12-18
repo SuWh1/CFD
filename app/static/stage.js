@@ -4,6 +4,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { FOV, fitFov, glide, viewOffset } from './framing.js';
 import { BLUR, GHOSTS, SPINNING, beyondRim, roadShift, wheelOf } from './wheels.js';
+import { indexOf, straighten } from './straighten.js';
+import { RIM_LAYERS, addSpin, renderRims } from './spin.js';
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
 
@@ -18,6 +20,7 @@ const DASH = 3;
 const GHOST_ALPHA = 0.25;
 const GHOST_ORDER = -0.5;
 const GHOST_LAYER = 0.01;
+const GHOST_STEP = 0.0005; // a fixed order per copy: their centres differ, so depth sorting would reshuffle them as the camera moves
 
 export function viewsFor(length) {
   const cx = length / 2;
@@ -82,7 +85,8 @@ export function createStage(canvas) {
     if (el) observer.observe(el);
   });
   resize();
-  const stage = { renderer, scene, camera, controls, settle, road, shadow: addShadow(scene), views: viewsFor(4.6) };
+  const rims = RIM_LAYERS.map(() => new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType }));
+  const stage = { renderer, scene, camera, controls, settle, road, rims, shadow: addShadow(scene), views: viewsFor(4.6) };
   goTo(stage, 'hero', false);
   return stage;
 }
@@ -109,7 +113,9 @@ function addLights(scene) {
   rim.position.set(9, 2, 3);
   const fill = new THREE.DirectionalLight(0xffffff, 0.35);
   fill.position.set(-5, -4, 2);
-  scene.add(key, rim, fill, new THREE.AmbientLight(0xffffff, 0.04));
+  const lights = [key, rim, fill, new THREE.AmbientLight(0xffffff, 0.04)];
+  lights.forEach((light) => RIM_LAYERS.forEach((layer) => light.layers.enable(layer)));
+  scene.add(...lights);
 }
 
 function canvasOf(size, draw) {
@@ -247,9 +253,6 @@ function tameGlass(material) {
   material.depthWrite = false;
 }
 
-function indexOf(g) {
-  return g.index ? g.index.array : Uint32Array.from({ length: g.getAttribute('position').count }, (_, i) => i);
-}
 
 function sharing(g, ids) {
   const out = new THREE.BufferGeometry();
@@ -324,7 +327,7 @@ function addBlur(holder, wheel) {
         copy.position.copy(part.position);
         copy.quaternion.copy(part.quaternion);
         copy.scale.copy(part.scale);
-        copy.renderOrder = GHOST_ORDER + layer * GHOST_LAYER;
+        copy.renderOrder = GHOST_ORDER + layer * GHOST_LAYER + k * GHOST_STEP;
         copy.userData.source = part;
         ghost.add(copy);
       });
@@ -333,7 +336,8 @@ function addBlur(holder, wheel) {
     });
     return [{ parts, ghosts }];
   });
-  return { ...wheel, blurs };
+  const rims = wheel.pivot.children.filter((p) => p.userData.studio === 'rim');
+  return { ...wheel, blurs, spin: addSpin(holder, wheel.pivot, rims), blurred: false, angle: 0, arc: 0 };
 }
 
 function blurMaterials(car) {
@@ -393,6 +397,7 @@ export async function loadCar(info, signal) {
   meshes.filter((o) => SPINNING.has(o.userData.studio)).forEach((o) => {
     meshes.push(...splitWheels(o, info.wheels, wheels.map((w) => w.pivot)));
   });
+  wheels.forEach((w) => straighten(w.pivot));
   const car = {
     info, holder, meshes, pivot, wheels: wheels.map((w) => addBlur(holder, w)), ghostMaterials: new Map(),
     studio: studioMaterials(), look: 'original', ghost: false,
@@ -408,6 +413,7 @@ function allMaterials(car) {
 export function applyLook(stage, car, look, ghost) {
   car.look = look;
   car.ghost = ghost;
+  car.wheels.forEach((w) => { if (w.spin) w.spin.material.depthWrite = !ghost; });
   stage.scene.environmentIntensity = ENVIRONMENT[look];
   car.meshes.forEach((m) => {
     m.material = look === 'studio' ? car.studio[m.userData.studio] || car.studio.carbon : m.userData.original;
@@ -460,6 +466,16 @@ export async function prepareCar(stage, car) {
     await nextFrame();
   }
   await stage.renderer.compileAsync(car.holder, stage.camera, stage.scene);
+  stage.renderer.setRenderTarget(stage.rims[0]);
+  RIM_LAYERS.forEach((layer, i) => (i ? stage.camera.layers.enable(layer) : stage.camera.layers.set(layer)));
+  await stage.renderer.compileAsync(car.holder, stage.camera, stage.scene);
+  stage.camera.layers.set(0);
+  stage.renderer.setRenderTarget(null);
+}
+
+export function renderFrame(stage, car) {
+  if (car) renderRims(stage.renderer, stage.scene, stage.camera, stage.rims, car.wheels);
+  stage.renderer.render(stage.scene, stage.camera);
 }
 
 export function disposeCar(car) {
@@ -469,6 +485,7 @@ export function disposeCar(car) {
   car.holder.traverse((o) => o.geometry?.dispose());
   materials.forEach((mat) => mat.dispose());
   car.ghostMaterials.forEach((mat) => mat.dispose());
+  car.wheels.forEach((w) => w.spin?.material.dispose());
   textures.forEach((t) => {
     t.source?.data?.close?.();
     t.dispose();
